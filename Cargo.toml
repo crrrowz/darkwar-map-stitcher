@@ -15,3 +15,6 @@ serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 tauri = { version = "2.13", features = [] }
 tauri-build = { version = "2", features = [] }
+
+[profile.dev.package.mapstitch-core]
+opt-level = 2

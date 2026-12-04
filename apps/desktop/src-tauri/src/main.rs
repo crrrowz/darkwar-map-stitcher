@@ -7,6 +7,7 @@ mod paths;
 
 fn main() {
     tauri::Builder::default()
+        .manage(commands::RecorderState::default())
         .invoke_handler(tauri::generate_handler![
             commands::list_windows,
             commands::find_game,
@@ -16,6 +17,8 @@ fn main() {
             commands::capture_preview,
             commands::save_calibration,
             commands::load_calibration,
+            commands::start_recording,
+            commands::stop_recording,
             commands::start_capture,
             commands::stop_capture,
             commands::stitch,

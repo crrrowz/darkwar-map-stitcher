@@ -7,6 +7,7 @@ use mapstitch_core::{Result, TileStore, ZoomLevel};
 const INDEX_HTML: &str = include_str!("../../../viewer/index.html");
 const VIEWER_JS: &str = include_str!("../../../viewer/viewer.js");
 const OPENSEADRAGON_JS: &[u8] = include_bytes!("../../../viewer/openseadragon.min.js");
+const OPENSEADRAGON_LICENSE: &str = include_str!("../../../viewer/LICENSE-openseadragon.txt");
 
 /// One pyramid layer exposed in `viewer.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,12 +29,16 @@ pub struct ViewerConfig {
     pub layers: Vec<ViewerLayer>,
 }
 
-/// Copies `index.html`, `viewer.js`, `openseadragon.min.js`, `viewer.json`, and
-/// `viewer-config.js` into `store`.
+/// Copies `index.html`, `viewer.js`, `openseadragon.min.js`, `LICENSE-openseadragon.txt`,
+/// `viewer.json`, and `viewer-config.js` into `store`.
 pub fn install_viewer(store: &mut dyn TileStore, config: &ViewerConfig) -> Result<()> {
     store.write_file("index.html", INDEX_HTML.as_bytes())?;
     store.write_file("viewer.js", VIEWER_JS.as_bytes())?;
     store.write_file("openseadragon.min.js", OPENSEADRAGON_JS)?;
+    store.write_file(
+        "LICENSE-openseadragon.txt",
+        OPENSEADRAGON_LICENSE.as_bytes(),
+    )?;
 
     let json = format_viewer_json(config);
     store.write_file("viewer.json", json.as_bytes())?;
@@ -151,6 +156,7 @@ mod tests {
             "index.html",
             "viewer.js",
             "openseadragon.min.js",
+            "LICENSE-openseadragon.txt",
             "viewer.json",
             "viewer-config.js",
         ] {

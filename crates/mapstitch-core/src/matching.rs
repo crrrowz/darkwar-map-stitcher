@@ -6,6 +6,9 @@ use crate::error::{Error, Result};
 use crate::frame::{Frame, GrayImage};
 use crate::geometry::{Offset, Size};
 
+/// Default minimum overlap fraction required along both axes at every pyramid level.
+pub const DEFAULT_MIN_OVERLAP_FRACTION: f32 = 0.25;
+
 /// Minimum pixel standard deviation in grayscale levels `[0..255]` required for a confident match.
 const MIN_CONTRAST_STD: f64 = 4.0;
 /// Minimum normalized score required for a confident match.
@@ -42,7 +45,8 @@ struct Candidate {
     dist2: i64,
 }
 
-/// Measures how far the view moved over the map between `prev` and `next`.
+/// Measures how far the view moved over the map between `prev` and `next`
+/// using [`DEFAULT_MIN_OVERLAP_FRACTION`] (25%).
 ///
 /// Meaning of [`OffsetMatch::offset`]: the pixel at `(x, y)` in `next` shows the same map point
 /// as the pixel at `(x + dx, y + dy)` in `prev` — i.e., how far the view moved over the map.
@@ -52,6 +56,18 @@ pub fn measure_offset(
     next: &Frame,
     expected: Offset,
     search: Size,
+) -> Result<OffsetMatch> {
+    measure_offset_with_min_overlap(prev, next, expected, search, DEFAULT_MIN_OVERLAP_FRACTION)
+}
+
+/// Like [`measure_offset`], with a configurable minimum overlap fraction in `(0.0, 1.0]`
+/// enforced on both width and height at every pyramid level.
+pub fn measure_offset_with_min_overlap(
+    prev: &Frame,
+    next: &Frame,
+    expected: Offset,
+    search: Size,
+    min_overlap_fraction: f32,
 ) -> Result<OffsetMatch> {
     if prev.size() != next.size() {
         return Err(Error::Invalid(format!(
@@ -65,6 +81,14 @@ pub fn measure_offset(
     }
     if search.is_empty() {
         return Err(Error::Invalid("search size must not be empty".into()));
+    }
+    if !min_overlap_fraction.is_finite()
+        || min_overlap_fraction <= 0.0
+        || min_overlap_fraction > 1.0
+    {
+        return Err(Error::Invalid(format!(
+            "min_overlap_fraction must be in (0.0, 1.0], got {min_overlap_fraction}"
+        )));
     }
 
     let size = prev.size();
@@ -80,15 +104,14 @@ pub fn measure_offset(
 
     // Small images: score directly at full resolution.
     if size.width < 64 || size.height < 64 {
-        let min_ov_w = size.width.min(4);
-        let min_ov_h = size.height.min(4);
+        let min_ov = min_overlap_pixels(size, min_overlap_fraction);
         return refine_full_res(
             &p1,
             &n1,
             expected,
             (min_dx, max_dx, min_dy, max_dy),
-            min_ov_w,
-            min_ov_h,
+            min_ov.width,
+            min_ov.height,
         );
     }
 
@@ -103,8 +126,7 @@ pub fn measure_offset(
             let n8 = n4.downscale(2)?;
             let s8 = IntegralPair::new(&p8, &n8);
             let exp8 = Offset::new(div_round(expected.dx, 8), div_round(expected.dy, 8));
-            let min_ov8 = ((p8.size().width / 10).max(8)).min(p8.size().width);
-            let min_oh8 = ((p8.size().height / 10).max(8)).min(p8.size().height);
+            let min_ov8 = min_overlap_pixels(p8.size(), min_overlap_fraction);
 
             let rx0 = floor_div(min_dx, 8) - 1;
             let rx1 = ceil_div(max_dx, 8) + 1;
@@ -114,7 +136,7 @@ pub fn measure_offset(
             let mut list8 = Vec::new();
             for dy in ry0..=ry1 {
                 for dx in rx0..=rx1 {
-                    if let Some(score) = s8.zncc(dx, dy, min_ov8, min_oh8) {
+                    if let Some(score) = s8.zncc(dx, dy, min_ov8.width, min_ov8.height) {
                         list8.push(Candidate {
                             dx,
                             dy,
@@ -135,10 +157,7 @@ pub fn measure_offset(
     // Stage 4x
     let s4 = IntegralPair::new(&p4, &n4);
     let exp4 = Offset::new(div_round(expected.dx, 4), div_round(expected.dy, 4));
-    let min_ov4 = Size::new(
-        (p4.size().width / 10).max(8).min(p4.size().width),
-        (p4.size().height / 10).max(8).min(p4.size().height),
-    );
+    let min_ov4 = min_overlap_pixels(p4.size(), min_overlap_fraction);
     let b4 = SearchBounds::scaled(min_dx, max_dx, min_dy, max_dy, 4);
 
     let mut list4 = if seeds_for_4x.is_empty() {
@@ -154,10 +173,7 @@ pub fn measure_offset(
     // Stage 2x
     let s2 = IntegralPair::new(&p2, &n2);
     let exp2 = Offset::new(div_round(expected.dx, 2), div_round(expected.dy, 2));
-    let min_ov2 = Size::new(
-        (p2.size().width / 10).max(12).min(p2.size().width),
-        (p2.size().height / 10).max(12).min(p2.size().height),
-    );
+    let min_ov2 = min_overlap_pixels(p2.size(), min_overlap_fraction);
     let b2 = SearchBounds::scaled(min_dx, max_dx, min_dy, max_dy, 2);
 
     let mut list2 = if seeds_for_2x.is_empty() {
@@ -168,16 +184,15 @@ pub fn measure_offset(
     let best2 = top_distinct_peaks(&mut list2, 9, 4, Some(0.08));
 
     // Stage 1x: refine around the winning 2x peak(s), clamped to allowed search bounds.
-    let min_ov1 = 16.min(size.width);
-    let min_oh1 = 16.min(size.height);
+    let min_ov1 = min_overlap_pixels(size, min_overlap_fraction);
     if best2.is_empty() {
         return refine_full_res(
             &p1,
             &n1,
             expected,
             (min_dx, max_dx, min_dy, max_dy),
-            min_ov1,
-            min_oh1,
+            min_ov1.width,
+            min_ov1.height,
         );
     }
 
@@ -190,8 +205,16 @@ pub fn measure_offset(
         &seeds1,
         radius,
         (min_dx, max_dx, min_dy, max_dy),
-        Size::new(min_ov1, min_oh1),
+        min_ov1,
     )
+}
+
+#[inline]
+fn min_overlap_pixels(level_size: Size, fraction: f32) -> Size {
+    let w = ((level_size.width as f64 * fraction as f64).ceil() as u32).clamp(1, level_size.width);
+    let h =
+        ((level_size.height as f64 * fraction as f64).ceil() as u32).clamp(1, level_size.height);
+    Size::new(w, h)
 }
 
 #[derive(Debug, Clone, Copy)]

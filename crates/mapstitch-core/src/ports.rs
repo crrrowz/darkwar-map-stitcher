@@ -51,6 +51,16 @@ pub trait Clock {
     fn sleep_ms(&self, ms: u64);
 }
 
+/// Why a frame-recording stream finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RecordingStopReason {
+    Stopped,
+    CapReached,
+    WindowClosed,
+    Error,
+}
+
 /// Progress events for the UI. Names match the Tauri events in `src/lib/ipc.ts`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -59,9 +69,27 @@ pub trait Clock {
     rename_all_fields = "camelCase"
 )]
 pub enum CoreEvent {
-    CaptureProgress { rows_done: u32, tiles_done: u32 },
-    CaptureFinished { capture_id: String, tiles: u32 },
-    StitchProgress { done: u32, total: u32 },
+    CaptureProgress {
+        rows_done: u32,
+        tiles_done: u32,
+    },
+    CaptureFinished {
+        capture_id: String,
+        tiles: u32,
+    },
+    StitchProgress {
+        done: u32,
+        total: u32,
+    },
+    RecordingProgress {
+        frames: u32,
+        folder: String,
+    },
+    RecordingFinished {
+        frames: u32,
+        folder: String,
+        reason: RecordingStopReason,
+    },
 }
 
 impl CoreEvent {
@@ -71,6 +99,8 @@ impl CoreEvent {
             CoreEvent::CaptureProgress { .. } => "capture-progress",
             CoreEvent::CaptureFinished { .. } => "capture-finished",
             CoreEvent::StitchProgress { .. } => "stitch-progress",
+            CoreEvent::RecordingProgress { .. } => "recording-progress",
+            CoreEvent::RecordingFinished { .. } => "recording-finished",
         }
     }
 }

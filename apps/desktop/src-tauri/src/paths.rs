@@ -14,16 +14,28 @@ pub fn config_dir(app: &AppHandle) -> mapstitch_core::Result<PathBuf> {
 /// In dev builds this points to the repository/worktree `output/` folder (git-ignored);
 /// in release builds it sits beside the executable.
 pub fn output_dir() -> PathBuf {
+    app_subdir("output")
+}
+
+/// Returns the root `recordings/` directory.
+///
+/// In dev builds this points to the repository/worktree `recordings/` folder (git-ignored);
+/// in release builds it sits beside the executable.
+pub fn recordings_dir() -> PathBuf {
+    app_subdir("recordings")
+}
+
+fn app_subdir(name: &str) -> PathBuf {
     #[cfg(debug_assertions)]
     {
         let raw = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
             .join("..")
-            .join("output");
+            .join(name);
         strip_verbatim_prefix(
             std::fs::canonicalize(raw.parent().unwrap_or(&raw))
-                .map_or(raw, |repo_root| repo_root.join("output")),
+                .map_or(raw, |repo_root| repo_root.join(name)),
         )
     }
 
@@ -31,8 +43,8 @@ pub fn output_dir() -> PathBuf {
     {
         std::env::current_exe()
             .ok()
-            .and_then(|p| p.parent().map(|dir| dir.join("output")))
-            .unwrap_or_else(|| PathBuf::from("output"))
+            .and_then(|p| p.parent().map(|dir| dir.join(name)))
+            .unwrap_or_else(|| PathBuf::from(name))
     }
 }
 

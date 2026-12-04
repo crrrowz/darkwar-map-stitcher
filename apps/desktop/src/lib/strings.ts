@@ -27,6 +27,21 @@ const en = {
   continue: "Continue to calibration",
   saveTestFrame: "Save test frame",
   savingTestFrame: "Saving test frame…",
+  recordFrames: "Record frames",
+  stopRecording: "Stop",
+  recordingStarting: "Starting recording…",
+  recordingProgress: "Recording — {frames} frames",
+  recordingFinishedStopped: "Recorded {frames} frames to {folder}",
+  recordingFinishedCap:
+    "Recorded {frames} frames (300-frame limit) to {folder}",
+  recordingFinishedWindowClosed:
+    "Recording stopped (game window closed) — {frames} frames in {folder}",
+  recordingFinishedError:
+    "Recording stopped on error — {frames} frames in {folder}",
+  recordNeedsCalibration: "Calibrate {level} before recording.",
+  testLevelLabel: "Zoom level",
+  testLevelShortL1: "L1",
+  testLevelShortL2: "L2",
   savedTestFrame: "Saved {w} × {h} px frame to {path}",
   savedTestFrameStill:
     "Saved {w} × {h} px frame (settled in {ms} ms) to {path}",
@@ -83,6 +98,19 @@ const ar: Record<StringKey, string> = {
   continue: "متابعة إلى المعايرة",
   saveTestFrame: "حفظ إطار تجريبي",
   savingTestFrame: "جارٍ حفظ الإطار التجريبي…",
+  recordFrames: "تسجيل الإطارات",
+  stopRecording: "إيقاف",
+  recordingStarting: "جارٍ بدء التسجيل…",
+  recordingProgress: "جارٍ التسجيل — {frames} إطار",
+  recordingFinishedStopped: "تم تسجيل {frames} إطار في {folder}",
+  recordingFinishedCap: "تم تسجيل {frames} إطار (الحد الأقصى 300) في {folder}",
+  recordingFinishedWindowClosed:
+    "توقف التسجيل (أُغلقت نافذة اللعبة) — {frames} إطار في {folder}",
+  recordingFinishedError: "توقف التسجيل بسبب خطأ — {frames} إطار في {folder}",
+  recordNeedsCalibration: "قم بمعايرة {level} قبل التسجيل.",
+  testLevelLabel: "مستوى التكبير",
+  testLevelShortL1: "L1",
+  testLevelShortL2: "L2",
   savedTestFrame: "تم حفظ إطار بحجم {w} × {h} بكسل في {path}",
   savedTestFrameStill:
     "تم حفظ إطار بحجم {w} × {h} بكسل (استقر خلال {ms} مللي ثانية) في {path}",

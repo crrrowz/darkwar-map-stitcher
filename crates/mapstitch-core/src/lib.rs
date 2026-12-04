@@ -16,6 +16,7 @@ pub mod matching;
 pub mod ports;
 pub mod preview;
 pub mod pyramid;
+pub mod recorder;
 pub mod settings;
 pub mod solver;
 pub mod still;
@@ -23,18 +24,26 @@ pub mod stitch;
 pub mod window;
 
 pub use base64::encode_base64;
-pub use bmp::encode_bmp;
+pub use bmp::{decode_bmp, encode_bmp};
 pub use calibration::{AppConfig, Calibration, DEFAULT_GAME_PROCESS, SavedCalibration};
 pub use capture::{CaptureSummary, Capturer, Ports};
 pub use error::{Error, Result};
 pub use frame::{Frame, GrayImage};
 pub use geometry::{Offset, Point, Rect, Size};
 pub use manifest::{Link, Manifest, TileEntry};
-pub use matching::{OffsetMatch, measure_offset};
-pub use ports::{Clock, CoreEvent, Drag, EventSink, FrameSource, Pointer, TileId, TileStore};
+pub use matching::{
+    DEFAULT_MIN_OVERLAP_FRACTION, OffsetMatch, measure_offset, measure_offset_with_min_overlap,
+};
+pub use ports::{
+    Clock, CoreEvent, Drag, EventSink, FrameSource, Pointer, RecordingStopReason, TileId, TileStore,
+};
 pub use preview::{PreviewImage, encode_preview};
 pub use pyramid::{
     MAX_CACHED_SOURCE_TILES, PYRAMID_TILE_SIZE, PyramidReport, dzi_level_count, write_pyramid,
+};
+pub use recorder::{
+    DEFAULT_RECORDING_INTERVAL_MS, DEFAULT_RECORDING_MAX_FRAMES, DEFAULT_STOP_POLL_MS,
+    RecordOptions, RecordSummary, record_frames,
 };
 pub use settings::{CaptureSettings, ZoomLevel};
 pub use solver::{LinkResidual, SolveResult, solve_positions};

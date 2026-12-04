@@ -47,6 +47,7 @@ export interface Calibration {
 
 export interface AppSettings {
   gameProcessName: string;
+  testFrameLevel?: ZoomLevel;
 }
 
 export interface CaptureSettings {
@@ -80,6 +81,13 @@ export interface TestFrameResult {
   waitedMs: number | null;
 }
 
+export interface StartRecordingResult {
+  folder: string;
+}
+
+export type RecordingStopReason =
+  "stopped" | "capReached" | "windowClosed" | "error";
+
 export interface PreviewResult {
   dataUrl: string;
   width: number;
@@ -106,11 +114,12 @@ export const ipc = {
   listWindows: () => platform.invoke<WindowInfo[]>("list_windows"),
   findGame: (processName: string) =>
     platform.invoke<WindowInfo | null>("find_game", { processName }),
-  getSettings: () => platform.invoke<AppSettings>("get_settings"),
+  getSettings: (windowTitle?: string) =>
+    platform.invoke<AppSettings>("get_settings", { windowTitle }),
   saveSettings: (settings: AppSettings) =>
     platform.invoke<AppSettings>("save_settings", { settings }),
-  saveTestFrame: (windowId: string) =>
-    platform.invoke<TestFrameResult>("save_test_frame", { windowId }),
+  saveTestFrame: (windowId: string, level: ZoomLevel = "L2") =>
+    platform.invoke<TestFrameResult>("save_test_frame", { windowId, level }),
   capturePreview: (windowId: string) =>
     platform.invoke<PreviewResult>("capture_preview", { windowId }),
   saveCalibration: (input: CalibrationInput) =>
@@ -123,6 +132,12 @@ export const ipc = {
   startCapture: (input: StartCaptureInput) =>
     platform.invoke<CaptureSummary>("start_capture", { input }),
   stopCapture: () => platform.invoke<void>("stop_capture"),
+  startRecording: (windowId: string, level: ZoomLevel) =>
+    platform.invoke<StartRecordingResult>("start_recording", {
+      windowId,
+      level,
+    }),
+  stopRecording: () => platform.invoke<void>("stop_recording"),
   stitch: (captureId: string) =>
     platform.invoke<StitchSummary>("stitch", { captureId }),
   openOutput: (captureId: string) =>
@@ -148,12 +163,29 @@ export interface StitchProgress {
   total: number;
 }
 
+export interface RecordingProgress {
+  kind: "recording-progress";
+  frames: number;
+  folder: string;
+}
+
+export interface RecordingFinished {
+  kind: "recording-finished";
+  frames: number;
+  folder: string;
+  reason: RecordingStopReason;
+}
+
 export const onCaptureProgress = (h: (p: CaptureProgress) => void) =>
   platform.listen("capture-progress", h);
 export const onCaptureFinished = (h: (p: CaptureFinished) => void) =>
   platform.listen("capture-finished", h);
 export const onStitchProgress = (h: (p: StitchProgress) => void) =>
   platform.listen("stitch-progress", h);
+export const onRecordingProgress = (h: (p: RecordingProgress) => void) =>
+  platform.listen("recording-progress", h);
+export const onRecordingFinished = (h: (p: RecordingFinished) => void) =>
+  platform.listen("recording-finished", h);
 
 /** True when commands reach the real backend (false on mock data). */
 export const backendAvailable = () => platform.isAvailable();

@@ -69,6 +69,8 @@ pub struct AppConfig {
     #[serde(default = "default_game_process")]
     pub game_process_name: String,
     #[serde(default)]
+    pub test_frame_level: Option<ZoomLevel>,
+    #[serde(default)]
     pub calibrations: Vec<SavedCalibration>,
 }
 
@@ -76,6 +78,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             game_process_name: default_game_process(),
+            test_frame_level: None,
             calibrations: Vec::new(),
         }
     }
@@ -83,24 +86,21 @@ impl Default for AppConfig {
 
 impl AppConfig {
     /// Validates and saves (or replaces) a calibration for `(window_title, calibration.level)`.
+    /// Also sets `test_frame_level` to the newly calibrated level as the latest default.
     pub fn upsert_calibration(
         &mut self,
         window_title: String,
         calibration: Calibration,
     ) -> Result<()> {
         calibration.validate()?;
-        if let Some(existing) = self
-            .calibrations
-            .iter_mut()
-            .find(|c| c.window_title == window_title && c.calibration.level == calibration.level)
-        {
-            existing.calibration = calibration;
-        } else {
-            self.calibrations.push(SavedCalibration {
-                window_title,
-                calibration,
-            });
-        }
+        self.calibrations.retain(|c| {
+            !(c.window_title == window_title && c.calibration.level == calibration.level)
+        });
+        self.calibrations.push(SavedCalibration {
+            window_title,
+            calibration,
+        });
+        self.test_frame_level = Some(calibration.level);
         Ok(())
     }
 
@@ -121,6 +121,34 @@ impl AppConfig {
     ) -> Option<Calibration> {
         self.find_calibration(window_title, level)
             .filter(|c| c.fits(client_size))
+    }
+
+    /// Returns the level to use for `save_test_frame` (remembered choice, else last calibrated
+    /// level for `window_title`, else `L2`).
+    pub fn effective_test_frame_level(&self, window_title: Option<&str>) -> ZoomLevel {
+        if let Some(level) = self.test_frame_level {
+            return level;
+        }
+        if let Some(title) = window_title
+            && let Some(last) = self
+                .calibrations
+                .iter()
+                .rev()
+                .find(|c| c.window_title == title)
+        {
+            return last.calibration.level;
+        }
+        ZoomLevel::L2
+    }
+
+    /// Looks up ONLY the requested `level`'s fitting calibration (never falls back to another level).
+    pub fn calibration_for_test_frame(
+        &self,
+        window_title: &str,
+        level: ZoomLevel,
+        client_size: Size,
+    ) -> Option<Calibration> {
+        self.find_fitting_calibration(window_title, level, client_size)
     }
 }
 
@@ -237,6 +265,52 @@ mod tests {
         assert_eq!(
             loaded.find_fitting_calibration("DarkWar", ZoomLevel::L2, Size::new(490, 1000)),
             None
+        );
+    }
+
+    #[test]
+    fn test_frame_lookup_checks_only_requested_level_and_defaults_to_last_calibrated() {
+        let mut cfg = AppConfig::default();
+        let size = Size::new(900, 979);
+        let l1 = Calibration {
+            client_size: size,
+            level: ZoomLevel::L1,
+            crop: Rect::new(20, 40, 820, 840),
+        };
+        let l2 = Calibration {
+            client_size: size,
+            level: ZoomLevel::L2,
+            crop: Rect::new(60, 80, 760, 800),
+        };
+
+        // Only L1 calibrated -> effective level is L1; L2 lookup must return None (no fallback).
+        cfg.upsert_calibration("DarkWar".into(), l1).unwrap();
+        assert_eq!(
+            cfg.effective_test_frame_level(Some("DarkWar")),
+            ZoomLevel::L1
+        );
+        assert_eq!(
+            cfg.calibration_for_test_frame("DarkWar", ZoomLevel::L1, size),
+            Some(l1)
+        );
+        assert_eq!(
+            cfg.calibration_for_test_frame("DarkWar", ZoomLevel::L2, size),
+            None
+        );
+
+        // Now L2 calibrated -> last calibrated for this window becomes L2; both lookups stay distinct.
+        cfg.upsert_calibration("DarkWar".into(), l2).unwrap();
+        assert_eq!(
+            cfg.effective_test_frame_level(Some("DarkWar")),
+            ZoomLevel::L2
+        );
+        assert_eq!(
+            cfg.calibration_for_test_frame("DarkWar", ZoomLevel::L1, size),
+            Some(l1)
+        );
+        assert_eq!(
+            cfg.calibration_for_test_frame("DarkWar", ZoomLevel::L2, size),
+            Some(l2)
         );
     }
 }
