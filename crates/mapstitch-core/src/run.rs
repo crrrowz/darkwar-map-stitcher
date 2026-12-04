@@ -19,11 +19,11 @@ use crate::matching::{DEFAULT_MIN_OVERLAP_FRACTION, measure_offset_with_min_over
 use crate::perspective::{Perspective, PointF, fit_perspective_from_frames};
 use crate::ports::{Clock, CoreEvent, Drag, EventSink, FrameSource, Pointer, TileId, TileStore};
 use crate::settings::ZoomLevel;
-use crate::still::StillOptions;
+use crate::still::{StillOptions, frame_difference};
 use crate::survey::{
-    DEFAULT_PREVIEW_INTERVAL_MS, DEFAULT_SURVEY_HOLD_MS, DEFAULT_SURVEY_MOVE_MS, SurveyAxis,
-    SurveyPassOptions, SurveyStopReason, build_axis_drag, classify_error, picture_unchanged,
-    wait_for_settled_frame,
+    DEFAULT_EDGE_UNCHANGED_THRESHOLD, DEFAULT_PREVIEW_INTERVAL_MS, DEFAULT_SURVEY_HOLD_MS,
+    DEFAULT_SURVEY_MOVE_MS, SurveyAxis, SurveyPassOptions, SurveyStopReason, build_axis_drag,
+    classify_error, picture_unchanged, wait_for_settled_frame,
 };
 
 /// Score given to a link built from the stroke length when the images could not be matched.
@@ -153,6 +153,28 @@ impl Rig<'_> {
             Err(reason) => return Ok(Stroke::Stop(reason)),
         };
         if picture_unchanged(prev, &settled)? {
+            // If `frame_difference > 1.5` triggered on sparse L2 grass (where 90% plain grass
+            // looks unchanged even after a real pan, possibly with a stationary banner), confirm
+            // tightly around the expected drag move before declaring a wall edge.
+            if frame_difference(prev, &settled)? > DEFAULT_EDGE_UNCHANGED_THRESHOLD {
+                let raw_step = Offset::new(drag.from.x - drag.to.x, drag.from.y - drag.to.y);
+                let sz = prev.size();
+                let search = focused_link_search(sz);
+                let min_move_x = (sz.width as i32 / DUPLICATE_FRACTION).max(8);
+                let min_move_y = (sz.height as i32 / DUPLICATE_FRACTION).max(8);
+                let m = measure_offset_with_min_overlap(
+                    prev,
+                    &settled,
+                    raw_step,
+                    search,
+                    DEFAULT_MIN_OVERLAP_FRACTION,
+                )?;
+                if m.confident
+                    && (m.offset.dx.abs() >= min_move_x || m.offset.dy.abs() >= min_move_y)
+                {
+                    return Ok(Stroke::Moved(settled));
+                }
+            }
             Ok(Stroke::Unchanged(settled))
         } else {
             Ok(Stroke::Moved(settled))
@@ -433,33 +455,112 @@ struct RowInput<'a> {
     events: &'a dyn EventSink,
 }
 
-/// Search window for links: the expected offset +/- one whole frame, so a stroke that moved
-/// much less than expected (a partial stroke at the edge) is still found.
-fn link_search(size: Size) -> Size {
-    Size::new(size.width * 2, size.height * 2)
+/// Focused search window around an expected link offset. Keeping it tighter than a full
+/// frame stops repetitive low-texture terrain (L2 grass + small dots) from locking onto a far
+/// wrong replica peak.
+fn focused_link_search(size: Size) -> Size {
+    Size::new((size.width / 3).max(96), (size.height / 4).max(96))
 }
 
-/// Measures the offset from `a` to `b`, falling back to `expected` (counted in `guessed`).
-/// Returns (offset, score).
-fn measure_or_guess(
+/// Wide in-row fallback search (captures edge bounces where the map stops early between `0` and
+/// `step`, while bounding cross-axis drift so perpendicular false peaks are avoided).
+fn in_row_wide_search(size: Size, step: Offset) -> Size {
+    let w = ((step.dx.unsigned_abs() * 2) + size.width / 4)
+        .max(size.width / 2)
+        .min(size.width * 3 / 2);
+    let h = (size.height / 3).max(96);
+    Size::new(w, h)
+}
+
+/// Vertical fallback search between consecutive rows.
+fn vertical_wide_search(size: Size, down: Offset) -> Size {
+    let w = size.width.max(128);
+    let h = ((down.dy.unsigned_abs() * 2) + size.height / 3)
+        .max(size.height / 2)
+        .min(size.height * 3 / 2);
+    Size::new(w, h)
+}
+
+fn is_plausible_in_row(off: Offset, step: Offset, size: Size, dup: (i32, i32)) -> bool {
+    let max_cross = (size.height as i32 / 6).max(32);
+    if (off.dy - step.dy).abs() > max_cross {
+        return false;
+    }
+    // Reject opposite-sign large jumps or overshoots > 1.45x expected step.
+    if step.dx > 0 && off.dx < -dup.0 {
+        return false;
+    }
+    if step.dx < 0 && off.dx > dup.0 {
+        return false;
+    }
+    let limit = ((step.dx.abs() * 3) / 2).max(step.dx.abs() + dup.0);
+    off.dx.abs() <= limit
+}
+
+fn median_i32(vals: &mut [i32]) -> i32 {
+    vals.sort_unstable();
+    vals[vals.len() / 2]
+}
+
+fn median_offset(offsets: &[Offset]) -> Option<Offset> {
+    if offsets.is_empty() {
+        return None;
+    }
+    let mut xs: Vec<i32> = offsets.iter().map(|o| o.dx).collect();
+    let mut ys: Vec<i32> = offsets.iter().map(|o| o.dy).collect();
+    Some(Offset::new(median_i32(&mut xs), median_i32(&mut ys)))
+}
+
+fn measure_in_row_link(
+    a: &Frame,
+    b: &Frame,
+    step: Offset,
+    size: Size,
+    dup: (i32, i32),
+) -> Result<(Offset, f32, bool)> {
+    let focused = focused_link_search(size);
+    let m1 = measure_offset_with_min_overlap(a, b, step, focused, DEFAULT_MIN_OVERLAP_FRACTION)?;
+    if m1.confident && (m1.score >= 0.85 || is_plausible_in_row(m1.offset, step, size, dup)) {
+        return Ok((m1.offset, m1.score, true));
+    }
+    // Widen on X to catch edge nudges / bounces between 0 and step.
+    let wide = in_row_wide_search(size, step);
+    let m2 = measure_offset_with_min_overlap(a, b, step, wide, DEFAULT_MIN_OVERLAP_FRACTION)?;
+    if m2.confident && (m2.score >= 0.85 || is_plausible_in_row(m2.offset, step, size, dup)) {
+        return Ok((m2.offset, m2.score, true));
+    }
+    Ok((step, GUESSED_LINK_SCORE, false))
+}
+
+fn measure_vertical_link(
     a: &Frame,
     b: &Frame,
     expected: Offset,
-    guessed: &mut u32,
-) -> Result<(Offset, f32)> {
-    let m = measure_offset_with_min_overlap(
-        a,
-        b,
-        expected,
-        link_search(a.size()),
-        DEFAULT_MIN_OVERLAP_FRACTION,
-    )?;
-    if m.confident {
-        Ok((m.offset, m.score))
-    } else {
-        *guessed += 1;
-        Ok((expected, GUESSED_LINK_SCORE))
+    down: Offset,
+) -> Result<(Offset, f32, bool)> {
+    let size = a.size();
+    let focused = focused_link_search(size);
+    let m1 =
+        measure_offset_with_min_overlap(a, b, expected, focused, DEFAULT_MIN_OVERLAP_FRACTION)?;
+    let max_dx = (size.width as i32 / 3).max(48);
+    let max_dy = (size.height as i32 / 3).max(48);
+    if m1.confident
+        && (m1.score >= 0.85
+            || ((m1.offset.dx - expected.dx).abs() <= max_dx
+                && (m1.offset.dy - expected.dy).abs() <= max_dy))
+    {
+        return Ok((m1.offset, m1.score, true));
     }
+    let wide = vertical_wide_search(size, down);
+    let m2 = measure_offset_with_min_overlap(a, b, expected, wide, DEFAULT_MIN_OVERLAP_FRACTION)?;
+    if m2.confident
+        && (m2.score >= 0.85
+            || ((m2.offset.dx - expected.dx).abs() <= (size.width as i32 / 2).max(64)
+                && (m2.offset.dy - expected.dy).abs() <= (size.height as i32 / 2).max(64)))
+    {
+        return Ok((m2.offset, m2.score, true));
+    }
+    Ok((expected, GUESSED_LINK_SCORE, false))
 }
 
 fn push_link(links: &mut Vec<Link>, a: TileId, b: TileId, (offset, score): (Offset, f32)) {
@@ -488,15 +589,67 @@ fn save_row(saved: &mut Saved, input: RowInput<'_>) -> Result<()> {
     }
     let row = saved.rows;
 
-    if row == 0
-        && saved.perspective.is_none()
-        && raw.len() >= 3
+    if saved.perspective.is_none()
+        && raw.len() >= 2
         && let Ok(fit) = fit_perspective_from_frames(&raw)
         && fit.rms_after_px <= 2.0
         && fit.perspective.validate_for_size(crop.size).is_ok()
     {
         saved.perspective = Some(fit.perspective);
         saved.perspective_fitted = true;
+        // If row 0 could not fit tilt, rectify row 0's pending tiles, links, and positions now
+        // before row 1 writes so all stored tiles and links share exact rectified geometry.
+        if !saved.pending.is_empty() {
+            for p in &mut saved.pending {
+                p.frame = fit.perspective.rectify(&p.frame)?;
+                store.write_tile(p.id, &p.frame)?;
+            }
+            if let Some(first_up) = saved.pending.first() {
+                let rsize = first_up.frame.size();
+                let rstep = ground_move(
+                    &Drag {
+                        from: crate::geometry::Point::new(crop.origin.x + 100, crop.origin.y + 100),
+                        to: crate::geometry::Point::new(
+                            crop.origin.x + 100 - step.dx,
+                            crop.origin.y + 100 - step.dy,
+                        ),
+                        move_ms: 0,
+                        hold_ms: 0,
+                    },
+                    crop,
+                    Some(&fit.perspective),
+                );
+                let rdup = (
+                    rsize.width as i32 / DUPLICATE_FRACTION,
+                    rsize.height as i32 / DUPLICATE_FRACTION,
+                );
+                let mut pos = Offset::ZERO;
+                if let Some(first) = saved.prev_row.first_mut() {
+                    first.1 = pos;
+                }
+                for k in 0..saved.pending.len().saturating_sub(1) {
+                    let (a_id, b_id) = (saved.pending[k].id, saved.pending[k + 1].id);
+                    let (off, score, ok) = measure_in_row_link(
+                        &saved.pending[k].frame,
+                        &saved.pending[k + 1].frame,
+                        rstep,
+                        rsize,
+                        rdup,
+                    )?;
+                    pos = pos + off;
+                    if let Some(slot) = saved.prev_row.get_mut(k + 1) {
+                        slot.1 = pos;
+                    }
+                    if let Some(link) = saved.links.iter_mut().find(|l| l.a == a_id && l.b == b_id)
+                    {
+                        link.offset = off;
+                        link.score = if ok { score } else { GUESSED_LINK_SCORE };
+                    }
+                }
+                saved.frame_size = Some(rsize);
+                saved.manifest.crop_size = rsize;
+            }
+        }
     }
 
     let rect: Vec<Frame> = match &saved.perspective {
@@ -520,62 +673,161 @@ fn save_row(saved: &mut Saved, input: RowInput<'_>) -> Result<()> {
         size.height as i32 / DUPLICATE_FRACTION,
     );
     let mut kept: Vec<Frame> = Vec::with_capacity(rect.len());
-    // Position of each kept keyframe relative to the first one.
-    let mut rel: Vec<Offset> = Vec::with_capacity(rect.len());
-    let mut row_links: Vec<(Offset, f32)> = Vec::new();
+    // `(offset, score, confident_measured)` between consecutive kept keyframes.
+    let mut row_links: Vec<(Offset, f32, bool)> = Vec::new();
     for frame in rect {
         let Some(last) = kept.last() else {
             kept.push(frame);
-            rel.push(Offset::ZERO);
             continue;
         };
-        let m = measure_offset_with_min_overlap(
-            last,
-            &frame,
-            step,
-            link_search(size),
-            DEFAULT_MIN_OVERLAP_FRACTION,
-        )?;
-        if m.confident && m.offset.dx.abs() < dup.0 && m.offset.dy.abs() < dup.1 {
+        let (off, score, ok) = measure_in_row_link(last, &frame, step, size, dup)?;
+        if ok && off.dx.abs() < dup.0 && off.dy.abs() < dup.1 {
             // Keep the newer picture (it reaches further, e.g. a partial stroke at the edge)
             // in place of the older one, so no strip of map is lost.
             saved.duplicates += 1;
             let last = kept.len() - 1;
             kept[last] = frame;
             if let Some(link) = row_links.last_mut() {
-                rel[last] = rel[last] + m.offset;
-                link.0 = link.0 + m.offset;
-                link.1 = link.1.min(m.score);
+                link.0 = link.0 + off;
+                link.1 = link.1.min(score);
             }
             continue;
         }
-        let link = if m.confident {
-            (m.offset, m.score)
-        } else {
-            saved.guessed += 1;
-            (step, GUESSED_LINK_SCORE)
-        };
-        rel.push(rel[rel.len() - 1] + link.0);
-        row_links.push(link);
+        row_links.push((off, score, ok));
         kept.push(frame);
     }
+
+    // 1b. Row consistency check: full interior strokes share nearly the same offset. Retry any
+    //     guessed or outlier links tightly around the row median, and replace persistent interior
+    //     outliers with the row median so a single bad link cannot distort the row.
+    if row_links.len() >= 2 {
+        let interior_end = if row_links.len() >= 3 {
+            row_links.len() - 1
+        } else {
+            row_links.len()
+        };
+        let med_samples: Vec<Offset> = row_links[..interior_end]
+            .iter()
+            .filter(|(_, _, ok)| *ok)
+            .map(|(o, _, _)| *o)
+            .collect();
+        if let Some(row_med) = median_offset(&med_samples) {
+            let tol_x = (size.width as i32 / 14).max(24);
+            let tol_y = (size.height as i32 / 14).max(24);
+            let tight = Size::new((size.width / 4).max(64), (size.height / 5).max(64));
+            for i in 0..row_links.len() {
+                let is_last = i + 1 == row_links.len() && row_links.len() >= 3;
+                let (cur_off, _, cur_ok) = row_links[i];
+                let outlier = !cur_ok
+                    || (!is_last
+                        && ((cur_off.dx - row_med.dx).abs() > tol_x
+                            || (cur_off.dy - row_med.dy).abs() > tol_y));
+                if !outlier {
+                    continue;
+                }
+                let retry_needed =
+                    !cur_ok || (row_med.dx - step.dx).abs() > 8 || (row_med.dy - step.dy).abs() > 8;
+                let mut replaced = false;
+                if retry_needed
+                    && ((row_med.dx - step.dx).abs() > 8 || (row_med.dy - step.dy).abs() > 8)
+                {
+                    let retry = measure_offset_with_min_overlap(
+                        &kept[i],
+                        &kept[i + 1],
+                        row_med,
+                        tight,
+                        DEFAULT_MIN_OVERLAP_FRACTION,
+                    )?;
+                    let retry_near_med = (retry.offset.dx - row_med.dx).abs() <= tol_x
+                        && (retry.offset.dy - row_med.dy).abs() <= tol_y;
+                    if retry.confident && (retry_near_med || is_last) {
+                        row_links[i] = (retry.offset, retry.score, true);
+                        replaced = true;
+                    }
+                }
+                if !replaced {
+                    row_links[i] = (row_med, GUESSED_LINK_SCORE, false);
+                }
+            }
+        }
+    }
+
+    let mut rel: Vec<Offset> = Vec::with_capacity(kept.len());
+    rel.push(Offset::ZERO);
+    for (i, &(off, _score, ok)) in row_links.iter().enumerate() {
+        if !ok {
+            saved.guessed += 1;
+        }
+        rel.push(rel[i] + off);
+    }
+
     let ids: Vec<TileId> = (0..kept.len() as u32)
         .map(|col| TileId { row, col })
         .collect();
-    for (i, link) in row_links.into_iter().enumerate() {
-        push_link(&mut saved.links, ids[i], ids[i + 1], link);
+    for (i, &(off, score, _)) in row_links.iter().enumerate() {
+        push_link(&mut saved.links, ids[i], ids[i + 1], (off, score));
     }
 
     // 2. Place the row under the previous one and link every keyframe to the nearest keyframe
-    //    of the row above.
-    let mut base = match saved.prev_row.last() {
+    //    of the row above, enforcing row-to-row shift consensus across columns.
+    let initial_base = match saved.prev_row.last() {
         Some(&(_, last_pos)) => last_pos + down,
         None => Offset::ZERO,
     };
-    // The row above, unmasked (same order as `saved.prev_row`).
     let mut above = std::mem::take(&mut saved.pending);
-    // Per kept keyframe: (index into `above`, measured offset from that keyframe to this one).
-    let mut ups: Vec<Option<(usize, Offset)>> = vec![None; kept.len()];
+    struct VertCand {
+        ui: usize,
+        up_pos: Offset,
+        offset: Offset,
+        score: f32,
+        ok: bool,
+    }
+    let mut v_cands: Vec<Option<VertCand>> = Vec::with_capacity(kept.len());
+    let mut base_est = initial_base;
+    for (i, frame) in kept.iter().enumerate() {
+        let pos = base_est + rel[i];
+        let Some((ui, &(up_id, up_pos))) = saved
+            .prev_row
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, (_, p))| (p.dx - pos.dx).abs())
+        else {
+            v_cands.push(None);
+            continue;
+        };
+        let (off, score, ok) = match above.get(ui) {
+            Some(p) => measure_vertical_link(&p.frame, frame, pos - up_pos, down)?,
+            None => {
+                let up = store.read_tile(up_id)?;
+                measure_vertical_link(&up, frame, pos - up_pos, down)?
+            }
+        };
+        if i == 0 && ok {
+            base_est = up_pos + off;
+        }
+        v_cands.push(Some(VertCand {
+            ui,
+            up_pos,
+            offset: off,
+            score,
+            ok,
+        }));
+    }
+
+    // Consensus base from all confident vertical links; retry/replace outliers & guesses.
+    let implied_bases: Vec<Offset> = v_cands
+        .iter()
+        .enumerate()
+        .filter_map(|(i, vc)| {
+            vc.as_ref()
+                .filter(|c| c.ok)
+                .map(|c| c.up_pos + c.offset - rel[i])
+        })
+        .collect();
+    let base = median_offset(&implied_bases).unwrap_or(initial_base);
+    let mut ups: Vec<Option<(usize, Offset, bool)>> = vec![None; kept.len()];
+    let v_tol = 28i32;
+    let v_tight = Size::new((size.width / 4).max(64), (size.height / 4).max(64));
     for (i, frame) in kept.iter().enumerate() {
         let pos = base + rel[i];
         let Some((ui, &(up_id, up_pos))) = saved
@@ -586,30 +838,59 @@ fn save_row(saved: &mut Saved, input: RowInput<'_>) -> Result<()> {
         else {
             continue;
         };
-        let link = match above.get(ui) {
-            Some(p) => measure_or_guess(&p.frame, frame, pos - up_pos, &mut saved.guessed)?,
-            None => {
-                let up = store.read_tile(up_id)?;
-                measure_or_guess(&up, frame, pos - up_pos, &mut saved.guessed)?
+        let expected_v = pos - up_pos;
+        let cand_matches = v_cands[i]
+            .as_ref()
+            .filter(|c| c.ok && c.ui == ui)
+            .filter(|c| {
+                (c.offset.dx - expected_v.dx).abs() <= v_tol
+                    && (c.offset.dy - expected_v.dy).abs() <= v_tol
+            });
+        let (off, score, ok) = if let Some(c) = cand_matches {
+            (c.offset, c.score, true)
+        } else {
+            let m = match above.get(ui) {
+                Some(p) => measure_offset_with_min_overlap(
+                    &p.frame,
+                    frame,
+                    expected_v,
+                    v_tight,
+                    DEFAULT_MIN_OVERLAP_FRACTION,
+                )?,
+                None => {
+                    let up = store.read_tile(up_id)?;
+                    measure_offset_with_min_overlap(
+                        &up,
+                        frame,
+                        expected_v,
+                        v_tight,
+                        DEFAULT_MIN_OVERLAP_FRACTION,
+                    )?
+                }
+            };
+            if m.confident
+                && (m.offset.dx - expected_v.dx).abs() <= v_tol
+                && (m.offset.dy - expected_v.dy).abs() <= v_tol
+            {
+                (m.offset, m.score, true)
+            } else {
+                saved.guessed += 1;
+                (expected_v, GUESSED_LINK_SCORE, false)
             }
         };
-        if i == 0 {
-            base = up_pos + link.0;
-        }
-        ups[i] = Some((ui, link.0));
-        push_link(&mut saved.links, up_id, ids[i], link);
+        ups[i] = Some((ui, off, ok));
+        push_link(&mut saved.links, up_id, ids[i], (off, score));
     }
     let positions: Vec<Offset> = rel.iter().map(|r| base + *r).collect();
 
-    // 3. Vote on overlays with the aligned neighbours (along the row and the row above).
-    //    First learn where fixed screen overlays sit (votes along the row), then vote again
-    //    without witnesses that show such an overlay at the matching spot.
+    // 3. Vote on overlays ONLY along actually measured links (never guessed links, which would
+    //    falsely mark real terrain as alpha = 1 squares).
     for (i, frame) in kept.iter().enumerate() {
         let mut p = Pending::new(ids[i], frame.clone());
-        if i > 0 {
+        if i > 0 && row_links[i - 1].2 {
             p.vote(&kept[i - 1], rel[i] - rel[i - 1], &[]);
         }
-        if i + 1 < kept.len() {
+        if i + 1 < kept.len() && row_links[i].2 {
             p.vote(&kept[i + 1], rel[i] - rel[i + 1], &[]);
         }
         saved.screen.add(&p.known, &p.disagree);
@@ -618,13 +899,13 @@ fn save_row(saved: &mut Saved, input: RowInput<'_>) -> Result<()> {
     let mut row_pending: Vec<Pending> = Vec::with_capacity(kept.len());
     for (i, frame) in kept.iter().enumerate() {
         let mut p = Pending::new(ids[i], frame.clone());
-        if i > 0 {
+        if i > 0 && row_links[i - 1].2 {
             p.vote(&kept[i - 1], rel[i] - rel[i - 1], &screen);
         }
-        if i + 1 < kept.len() {
+        if i + 1 < kept.len() && row_links[i].2 {
             p.vote(&kept[i + 1], rel[i] - rel[i + 1], &screen);
         }
-        if let Some((ui, off)) = ups[i]
+        if let Some((ui, off, true)) = ups[i]
             && let Some(up) = above.get(ui)
         {
             p.vote(&up.frame, off, &screen);
@@ -632,8 +913,7 @@ fn save_row(saved: &mut Saved, input: RowInput<'_>) -> Result<()> {
         row_pending.push(p);
     }
 
-    // 4. The row above gets the votes of this row (it could not see below before) and is
-    //    written for the last time.
+    // 4. The row above gets the votes of this row (along measured vertical neighbours only).
     for (j, up) in above.iter_mut().enumerate() {
         let up_pos = saved
             .prev_row
@@ -641,11 +921,10 @@ fn save_row(saved: &mut Saved, input: RowInput<'_>) -> Result<()> {
             .map(|&(_, p)| p)
             .unwrap_or(Offset::ZERO);
         for (i, frame) in kept.iter().enumerate() {
-            let rel_up = match ups[i] {
-                Some((ui, off)) if ui == j => -off,
-                _ => up_pos - positions[i],
-            };
-            up.vote(frame, rel_up, &screen);
+            if let Some((ui, off, true)) = ups[i] {
+                let rel_up = if ui == j { -off } else { up_pos - positions[i] };
+                up.vote(frame, rel_up, &screen);
+            }
         }
         store.write_tile(up.id, &up.masked(&screen)?)?;
     }

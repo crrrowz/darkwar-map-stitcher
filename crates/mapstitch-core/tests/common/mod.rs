@@ -82,6 +82,10 @@ impl SynthWorld {
         Self { size, pixels }
     }
 
+    pub fn from_pixels(size: Size, pixels: Vec<u8>) -> Self {
+        Self { size, pixels }
+    }
+
     /// Returns the BGRA pixel at `(x, y)`, clamped to the world bounds.
     pub fn pixel(&self, x: i64, y: i64) -> [u8; 4] {
         let cx = x.clamp(0, self.size.width as i64 - 1) as usize;
