@@ -341,7 +341,7 @@ fn compose_output_tile(
     let stride = ow * Frame::BYTES_PER_PIXEL;
     let mut pixels = vec![0u8; stride * oh];
     // Fill opaque black background so uncovered canvas corners stay clean in JPEG.
-    for px in pixels.chunks_exact_mut(4) {
+    for px in pixels.as_chunks_mut::<4>().0 {
         px[3] = 255;
     }
 

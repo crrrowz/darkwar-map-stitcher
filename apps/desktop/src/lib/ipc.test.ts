@@ -34,6 +34,31 @@ describe("ipc on the mock platform", () => {
     expect(isCommandError(err) && err.code).toBe("invalid");
   });
 
+  it("stitches and opens a mock capture output with the StitchSummary shape", async () => {
+    const summary = await ipc.stitch("mock-20261204-120000_L1");
+    expect(summary).toEqual({
+      width: expect.any(Number),
+      height: expect.any(Number),
+      pyramidLevels: expect.any(Number),
+    });
+
+    await expect(
+      ipc.openOutput("mock-20261204-120000_L1"),
+    ).resolves.toBeUndefined();
+
+    const badStitch = await ipc.stitch("../escape").then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(isCommandError(badStitch) && badStitch.code).toBe("invalid");
+
+    const badOpen = await ipc.openOutput("").then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(isCommandError(badOpen) && badOpen.code).toBe("invalid");
+  });
+
   it("rejects unbuilt commands with a not_implemented CommandError", async () => {
     const error = await ipc.stopCapture().then(
       () => null,

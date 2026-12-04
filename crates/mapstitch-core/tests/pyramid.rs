@@ -173,7 +173,7 @@ fn newest_tile_wins_and_lower_level_is_2x_box_downscale() {
     let mut store = FakeStore::new();
     let solid = |b: u8, g: u8, r: u8| -> Frame {
         let mut px = vec![0u8; 256 * 256 * 4];
-        for c in px.chunks_exact_mut(4) {
+        for c in px.as_chunks_mut::<4>().0 {
             c.copy_from_slice(&[b, g, r, 255]);
         }
         Frame::new(Size::new(256, 256), 256 * 4, px).expect("frame")

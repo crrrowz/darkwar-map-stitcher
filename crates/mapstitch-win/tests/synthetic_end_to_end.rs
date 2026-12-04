@@ -11,7 +11,8 @@ use mapstitch_core::{
     TileStore, ZoomLevel, measure_offset,
 };
 use mapstitch_win::{
-    DiskTileStore, ViewerConfig, ViewerLayer, install_viewer, local_timestamp_compact,
+    CaptureManifest, DiskTileStore, ViewerConfig, ViewerLayer, encode_manifest_json,
+    install_viewer, local_timestamp_compact,
 };
 
 struct NoopEvents;
@@ -113,6 +114,15 @@ fn synthetic_end_to_end() {
         .stitch_detailed(&manifest, &links, &mut store, &NoopEvents)
         .expect("stitch end-to-end");
 
+    let manifest_json = encode_manifest_json(&CaptureManifest {
+        date: Some(date.clone()),
+        manifest: manifest.clone(),
+        links: links.clone(),
+    });
+    store
+        .write_file("manifest.json", manifest_json.as_bytes())
+        .expect("write manifest.json");
+
     install_viewer(
         &mut store,
         &ViewerConfig {
@@ -145,9 +155,12 @@ fn synthetic_end_to_end() {
         .max()
         .unwrap_or(0);
 
+    let clean_path = out_dir
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .unwrap_or_else(|| out_dir.to_str().unwrap_or(""));
     eprintln!(
-        "synthetic_end_to_end: path={}, dims={}x{}, levels={}, pyramid_tiles={}, peak_source_tiles={}, max_solve_err={}px, flagged_links={}, size={} bytes ({:.2} MiB), time={:.2?}",
-        out_dir.display(),
+        "synthetic_end_to_end: path={clean_path}, dims={}x{}, levels={}, pyramid_tiles={}, peak_source_tiles={}, max_solve_err={}px, flagged_links={}, size={} bytes ({:.2} MiB), time={:.2?}",
         report.summary.width,
         report.summary.height,
         report.summary.pyramid_levels,

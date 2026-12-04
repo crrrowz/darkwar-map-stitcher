@@ -2,12 +2,16 @@
 //! Names and argument shapes are the contract in `apps/desktop/src/lib/ipc.ts`.
 
 use mapstitch_core::{
-    CaptureSettings, CaptureSummary, Capturer, Error, FrameSource, Rect, WindowInfo, ZoomLevel,
-    encode_bmp,
+    CaptureSettings, CaptureSummary, Capturer, Error, FrameSource, Rect, StitchSummary, Stitcher,
+    WindowInfo, ZoomLevel, encode_bmp,
 };
-use mapstitch_win::WinFrameSource;
+use mapstitch_win::{
+    DiskTileStore, ViewerConfig, ViewerLayer, WinFrameSource, decode_manifest_json, install_viewer,
+    open_in_browser, validate_capture_id,
+};
 use serde::{Deserialize, Serialize};
 
+use crate::events::TauriEventSink;
 use crate::paths;
 
 /// Error DTO for the UI: a stable `code` it translates, plus an English message for logs.
@@ -108,13 +112,69 @@ pub fn stop_capture() -> CmdResult<()> {
 }
 
 #[tauri::command]
-pub fn stitch(capture_id: String) -> CmdResult<()> {
-    let _ = capture_id;
-    Err(Error::NotImplemented("stitch").into())
+pub async fn stitch(app: tauri::AppHandle, capture_id: String) -> CmdResult<StitchSummary> {
+    tauri::async_runtime::spawn_blocking(move || stitch_sync(app, capture_id))
+        .await
+        .map_err(|e| CommandError {
+            code: "port",
+            message: format!("stitch task failed: {e}"),
+        })?
+}
+
+fn stitch_sync(app: tauri::AppHandle, capture_id: String) -> CmdResult<StitchSummary> {
+    validate_capture_id(&capture_id)?;
+    let capture_dir = paths::output_dir().join(&capture_id);
+    if !capture_dir.is_dir() {
+        return Err(Error::Invalid(format!(
+            "capture folder not found: {}",
+            capture_dir.display()
+        ))
+        .into());
+    }
+
+    let mut store = DiskTileStore::new(capture_dir);
+    let raw = store.read_file("manifest.json")?;
+    let text = String::from_utf8(raw)
+        .map_err(|e| Error::Invalid(format!("manifest.json is not UTF-8: {e}")))?;
+    let doc = decode_manifest_json(&text)?;
+
+    let sink = TauriEventSink(app);
+    let report = Stitcher::new().stitch_detailed(&doc.manifest, &doc.links, &mut store, &sink)?;
+
+    let date = doc.date.unwrap_or(capture_id);
+    install_viewer(
+        &mut store,
+        &ViewerConfig {
+            date,
+            tile_count: doc.manifest.tiles.len() as u32,
+            layers: vec![ViewerLayer {
+                level: doc.manifest.level,
+                tiles_url: "map_files/".into(),
+                format: "jpg".into(),
+                tile_size: 256,
+                overlap: 0,
+                width: report.summary.width,
+                height: report.summary.height,
+            }],
+        },
+    )?;
+
+    Ok(report.summary)
 }
 
 #[tauri::command]
-pub fn open_output(capture_id: String) -> CmdResult<()> {
-    let _ = capture_id;
-    Err(Error::NotImplemented("open output").into())
+pub async fn open_output(capture_id: String) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || open_output_sync(capture_id))
+        .await
+        .map_err(|e| CommandError {
+            code: "port",
+            message: format!("open output task failed: {e}"),
+        })?
+}
+
+fn open_output_sync(capture_id: String) -> CmdResult<()> {
+    validate_capture_id(&capture_id)?;
+    let index_path = paths::output_dir().join(&capture_id).join("index.html");
+    open_in_browser(&index_path)?;
+    Ok(())
 }
