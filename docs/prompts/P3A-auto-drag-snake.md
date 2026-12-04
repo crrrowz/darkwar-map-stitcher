@@ -18,6 +18,10 @@ Owner idea (2026-12-04, to settle with the owner and fold into the items before 
 - From the stream, the app tracks the offset frame to frame (small steps, easy to match) and keeps
   one frame each time the view has moved about one frame (with the overlap), taken from a still
   moment between strokes; only those keyframes go to the stitcher.
+- Zoom (owner, 2026-12-04): the game zooms in fixed steps. L1 = zoomed out as far as it goes.
+  L2 = the farthest step that still shows the loot view (one more step out leaves it, then one
+  step back in). So both levels are repeatable; still check scale against a saved reference frame
+  before a run and stop with a clear message if it differs.
 - Builds on the P1B recorder (same 250 ms stream, made faster, plus the live preview).
 
 Reviewer notes carried in:
