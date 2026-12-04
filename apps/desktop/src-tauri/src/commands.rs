@@ -2,11 +2,12 @@
 //! Names and argument shapes are the contract in `apps/desktop/src/lib/ipc.ts`.
 
 use mapstitch_core::{
-    CaptureSettings, CaptureSummary, Capturer, Error, FrameSource, Rect, Size, WindowInfo,
-    ZoomLevel, encode_bmp, encode_preview,
+    AppConfig, Calibration, CaptureSettings, CaptureSummary, Capturer, Error, FrameSource, Rect,
+    Size, WindowInfo, ZoomLevel, encode_bmp, encode_preview,
 };
 use mapstitch_win::WinFrameSource;
 use serde::{Deserialize, Serialize};
+use tauri::AppHandle;
 
 use crate::paths;
 
@@ -108,9 +109,34 @@ fn capture_preview_sync(window_id: String) -> CmdResult<PreviewResult> {
     })
 }
 
+fn config_path(app: &AppHandle) -> mapstitch_core::Result<std::path::PathBuf> {
+    Ok(paths::config_dir(app)?.join("calibration.json"))
+}
+
+fn load_app_config(app: &AppHandle) -> mapstitch_core::Result<AppConfig> {
+    let path = config_path(app)?;
+    match std::fs::read_to_string(&path) {
+        Ok(raw) => serde_json::from_str(&raw)
+            .map_err(|e| Error::Port(format!("parse calibration config failed: {e}"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AppConfig::default()),
+        Err(e) => Err(Error::Port(format!("read calibration config failed: {e}"))),
+    }
+}
+
+fn save_app_config(app: &AppHandle, config: &AppConfig) -> mapstitch_core::Result<()> {
+    let dir = paths::config_dir(app)?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| Error::Port(format!("create config directory failed: {e}")))?;
+    let path = dir.join("calibration.json");
+    let json = serde_json::to_string_pretty(config)
+        .map_err(|e| Error::Port(format!("serialize calibration config failed: {e}")))?;
+    std::fs::write(&path, json)
+        .map_err(|e| Error::Port(format!("write calibration config failed: {e}")))?;
+    Ok(())
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[expect(dead_code, reason = "calibration is built in phase 2")]
 pub struct CalibrationInput {
     window_id: String,
     level: ZoomLevel,
@@ -118,9 +144,31 @@ pub struct CalibrationInput {
 }
 
 #[tauri::command]
-pub fn save_calibration(input: CalibrationInput) -> CmdResult<()> {
-    let _ = input;
-    Err(Error::NotImplemented("calibration").into())
+pub fn save_calibration(app: AppHandle, input: CalibrationInput) -> CmdResult<()> {
+    let source = WinFrameSource {
+        window_id: input.window_id.clone(),
+    };
+    let client_size = source.client_size()?;
+    let window_title = mapstitch_win::window_title(&input.window_id)?;
+    let calibration = Calibration {
+        client_size,
+        level: input.level,
+        crop: input.crop,
+    };
+    let mut config = load_app_config(&app)?;
+    config.upsert_calibration(window_title, calibration)?;
+    save_app_config(&app, &config)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn load_calibration(
+    app: AppHandle,
+    window_title: String,
+    level: ZoomLevel,
+) -> CmdResult<Option<Calibration>> {
+    let config = load_app_config(&app)?;
+    Ok(config.find_calibration(&window_title, level))
 }
 
 #[derive(Debug, Deserialize)]

@@ -75,7 +75,7 @@ pub(crate) fn grab_window_region(window_id: &str, region: Rect) -> Result<Frame>
     }
 }
 
-fn validated_live_hwnd(window_id: &str) -> Result<HWND> {
+pub(crate) fn validated_live_hwnd(window_id: &str) -> Result<HWND> {
     let hwnd = parse_hwnd(window_id)?;
     // SAFETY: `IsWindow` safely checks whether `hwnd` currently refers to a window.
     if !unsafe { IsWindow(Some(hwnd)).as_bool() } {

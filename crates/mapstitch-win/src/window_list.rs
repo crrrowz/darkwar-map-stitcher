@@ -143,7 +143,7 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     TRUE
 }
 
-unsafe fn read_window_title(hwnd: HWND) -> String {
+pub(crate) unsafe fn read_window_title(hwnd: HWND) -> String {
     // SAFETY: Caller guarantees `hwnd` is a valid top-level window handle.
     unsafe {
         let len = GetWindowTextLengthW(hwnd);

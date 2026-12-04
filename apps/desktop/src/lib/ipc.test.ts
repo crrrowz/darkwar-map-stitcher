@@ -12,9 +12,9 @@ describe("ipc on the mock platform", () => {
     expect(windows.length).toBeGreaterThan(0);
     expect(windows[0]).toEqual({
       id: expect.any(String),
-      title: "Dark War Survival",
-      processName: expect.any(String),
-      clientSize: { width: expect.any(Number), height: expect.any(Number) },
+      title: "DarkWar",
+      processName: "DarkWar.exe",
+      clientSize: { width: 900, height: 979 },
     });
   });
 
@@ -32,6 +32,26 @@ describe("ipc on the mock platform", () => {
       (e: unknown) => e,
     );
     expect(isCommandError(err) && err.code).toBe("invalid");
+  });
+
+  it("saves and loads mock calibration by window title and level", async () => {
+    const windows = await ipc.listWindows();
+    const crop = {
+      origin: { x: 60, y: 80 },
+      size: { width: 760, height: 800 },
+    };
+    await ipc.saveCalibration({
+      windowId: windows[0].id,
+      level: "L2",
+      crop,
+    });
+    const loaded = await ipc.loadCalibration(windows[0].title, "L2");
+    expect(loaded).toEqual({
+      clientSize: windows[0].clientSize,
+      level: "L2",
+      crop,
+    });
+    expect(await ipc.loadCalibration(windows[0].title, "L1")).toBeNull();
   });
 
   it("rejects unbuilt commands with a not_implemented CommandError", async () => {

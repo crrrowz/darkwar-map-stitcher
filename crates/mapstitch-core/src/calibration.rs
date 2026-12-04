@@ -48,6 +48,82 @@ impl Calibration {
     }
 }
 
+pub const DEFAULT_GAME_PROCESS: &str = "DarkWar.exe";
+
+fn default_game_process() -> String {
+    DEFAULT_GAME_PROCESS.to_string()
+}
+
+/// One saved calibration entry keyed by window title and zoom level.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedCalibration {
+    pub window_title: String,
+    pub calibration: Calibration,
+}
+
+/// Persistent app configuration and per-window/level calibrations stored in `calibration.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppConfig {
+    #[serde(default = "default_game_process")]
+    pub game_process_name: String,
+    #[serde(default)]
+    pub calibrations: Vec<SavedCalibration>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            game_process_name: default_game_process(),
+            calibrations: Vec::new(),
+        }
+    }
+}
+
+impl AppConfig {
+    /// Validates and saves (or replaces) a calibration for `(window_title, calibration.level)`.
+    pub fn upsert_calibration(
+        &mut self,
+        window_title: String,
+        calibration: Calibration,
+    ) -> Result<()> {
+        calibration.validate()?;
+        if let Some(existing) = self
+            .calibrations
+            .iter_mut()
+            .find(|c| c.window_title == window_title && c.calibration.level == calibration.level)
+        {
+            existing.calibration = calibration;
+        } else {
+            self.calibrations.push(SavedCalibration {
+                window_title,
+                calibration,
+            });
+        }
+        Ok(())
+    }
+
+    /// Finds the saved calibration for `(window_title, level)`, if any.
+    pub fn find_calibration(&self, window_title: &str, level: ZoomLevel) -> Option<Calibration> {
+        self.calibrations
+            .iter()
+            .find(|c| c.window_title == window_title && c.calibration.level == level)
+            .map(|c| c.calibration)
+    }
+
+    /// Finds the saved calibration for `(window_title, level)` only if it still fits `client_size`.
+    pub fn find_fitting_calibration(
+        &self,
+        window_title: &str,
+        level: ZoomLevel,
+        client_size: Size,
+    ) -> Option<Calibration> {
+        self.find_calibration(window_title, level)
+            .filter(|c| c.fits(client_size))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,5 +195,48 @@ mod tests {
         assert!(!c.fits(Size::new(901, 979)));
         assert!(!c.fits(Size::new(900, 978)));
         assert!(!c.fits(Size::new(490, 1000)));
+    }
+
+    #[test]
+    fn app_config_round_trip_and_upsert_replaces_same_key() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.game_process_name, "DarkWar.exe");
+
+        let c1 = cal(900, 979, Rect::new(60, 80, 760, 800));
+        let c2 = cal(900, 979, Rect::new(40, 60, 800, 820));
+        cfg.upsert_calibration("DarkWar".into(), c1)
+            .expect("upsert c1");
+        cfg.upsert_calibration("DarkWar".into(), c2)
+            .expect("upsert replaces c1");
+
+        let l1 = Calibration {
+            client_size: Size::new(900, 979),
+            level: ZoomLevel::L1,
+            crop: Rect::new(20, 40, 820, 840),
+        };
+        cfg.upsert_calibration("DarkWar".into(), l1)
+            .expect("upsert L1");
+        assert_eq!(cfg.calibrations.len(), 2);
+
+        // Invalid calibration must be rejected.
+        let bad = cal(900, 979, Rect::new(0, 0, 10, 10));
+        assert!(matches!(
+            cfg.upsert_calibration("DarkWar".into(), bad),
+            Err(Error::Invalid(_))
+        ));
+
+        let json = serde_json::to_string_pretty(&cfg).expect("serialize");
+        let loaded: AppConfig = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(loaded, cfg);
+
+        assert_eq!(loaded.find_calibration("DarkWar", ZoomLevel::L2), Some(c2));
+        assert_eq!(
+            loaded.find_fitting_calibration("DarkWar", ZoomLevel::L2, Size::new(900, 979)),
+            Some(c2)
+        );
+        assert_eq!(
+            loaded.find_fitting_calibration("DarkWar", ZoomLevel::L2, Size::new(490, 1000)),
+            None
+        );
     }
 }

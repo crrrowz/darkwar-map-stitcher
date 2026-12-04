@@ -20,4 +20,5 @@ tauri-build.workspace = true
 mapstitch-core.workspace = true
 mapstitch-win.workspace = true
 serde.workspace = true
+serde_json = "1"
 tauri.workspace = true

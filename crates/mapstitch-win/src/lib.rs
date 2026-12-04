@@ -32,6 +32,13 @@ pub fn list_windows() -> Result<Vec<WindowInfo>> {
     window_list::enumerate_windows()
 }
 
+/// Returns the current title of a live non-minimized window.
+pub fn window_title(window_id: &str) -> Result<String> {
+    let hwnd = capture::validated_live_hwnd(window_id)?;
+    // SAFETY: `validated_live_hwnd` verified `hwnd` is a live window handle.
+    Ok(unsafe { window_list::read_window_title(hwnd) })
+}
+
 /// Captures frames of one game window (HWND kept as text).
 #[derive(Debug, Clone)]
 pub struct WinFrameSource {

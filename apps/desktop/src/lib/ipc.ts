@@ -39,6 +39,12 @@ export interface CalibrationInput {
   crop: Rect;
 }
 
+export interface Calibration {
+  clientSize: Size;
+  level: ZoomLevel;
+  crop: Rect;
+}
+
 export interface CaptureSettings {
   crop: Rect;
   level: ZoomLevel;
@@ -93,6 +99,11 @@ export const ipc = {
     platform.invoke<PreviewResult>("capture_preview", { windowId }),
   saveCalibration: (input: CalibrationInput) =>
     platform.invoke<void>("save_calibration", { input }),
+  loadCalibration: (windowTitle: string, level: ZoomLevel) =>
+    platform.invoke<Calibration | null>("load_calibration", {
+      windowTitle,
+      level,
+    }),
   startCapture: (input: StartCaptureInput) =>
     platform.invoke<CaptureSummary>("start_capture", { input }),
   stopCapture: () => platform.invoke<void>("stop_capture"),

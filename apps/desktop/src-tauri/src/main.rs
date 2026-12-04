@@ -12,6 +12,7 @@ fn main() {
             commands::save_test_frame,
             commands::capture_preview,
             commands::save_calibration,
+            commands::load_calibration,
             commands::start_capture,
             commands::stop_capture,
             commands::stitch,

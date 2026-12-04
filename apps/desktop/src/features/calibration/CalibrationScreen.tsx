@@ -55,6 +55,35 @@ export function CalibrationScreen({
     loadPreview();
   }, [loadPreview]);
 
+  useEffect(() => {
+    let active = true;
+    ipc.loadCalibration(windowInfo.title, level).then(
+      (saved) => {
+        if (!active) return;
+        if (
+          saved &&
+          saved.clientSize.width === windowInfo.clientSize.width &&
+          saved.clientSize.height === windowInfo.clientSize.height
+        ) {
+          setCrop(saved.crop);
+        } else {
+          setCrop(null);
+        }
+      },
+      () => {
+        if (active) setCrop(null);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [
+    windowInfo.title,
+    windowInfo.clientSize.width,
+    windowInfo.clientSize.height,
+    level,
+  ]);
+
   function pointerPoint(
     e: React.PointerEvent<SVGSVGElement>,
   ): { point: Point; width: number; height: number } | null {

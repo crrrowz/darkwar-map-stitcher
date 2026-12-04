@@ -4,9 +4,9 @@ import type { Platform } from "./types";
 export const MOCK_WINDOWS = [
   {
     id: "0x000A0B12",
-    title: "Dark War Survival",
-    processName: "DarkWarSurvival.exe",
-    clientSize: { width: 1920, height: 1080 },
+    title: "DarkWar",
+    processName: "DarkWar.exe",
+    clientSize: { width: 900, height: 979 },
   },
   {
     id: "0x00030F44",
@@ -58,6 +58,22 @@ function mockMapSvgDataUrl(
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
+const mockCalibrations = new Map<
+  string,
+  {
+    clientSize: { width: number; height: number };
+    level: string;
+    crop: {
+      origin: { x: number; y: number };
+      size: { width: number; height: number };
+    };
+  }
+>();
+
+function calKey(title: string, level: string): string {
+  return `${title}::${level}`;
+}
+
 const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
   list_windows: () => MOCK_WINDOWS,
   save_test_frame: (args) => {
@@ -88,6 +104,36 @@ const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
       scale,
       clientSize: win.clientSize,
     };
+  },
+  save_calibration: (args) => {
+    const input = args?.input as
+      | {
+          windowId?: string;
+          level?: string;
+          crop?: {
+            origin: { x: number; y: number };
+            size: { width: number; height: number };
+          };
+        }
+      | undefined;
+    const win = MOCK_WINDOWS.find((w) => w.id === input?.windowId);
+    if (!win || !input?.level || !input.crop) {
+      throw { code: "invalid", message: "mock: invalid calibration input" };
+    }
+    if (input.crop.size.width < 64 || input.crop.size.height < 64) {
+      throw { code: "invalid", message: "mock: crop smaller than 64x64" };
+    }
+    mockCalibrations.set(calKey(win.title, input.level), {
+      clientSize: win.clientSize,
+      level: input.level,
+      crop: input.crop,
+    });
+    return null;
+  },
+  load_calibration: (args) => {
+    const title = typeof args?.windowTitle === "string" ? args.windowTitle : "";
+    const level = typeof args?.level === "string" ? args.level : "";
+    return mockCalibrations.get(calKey(title, level)) ?? null;
   },
 };
 

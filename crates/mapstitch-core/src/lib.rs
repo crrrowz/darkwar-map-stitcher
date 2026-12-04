@@ -21,7 +21,7 @@ pub mod window;
 
 pub use base64::encode_base64;
 pub use bmp::encode_bmp;
-pub use calibration::Calibration;
+pub use calibration::{AppConfig, Calibration, DEFAULT_GAME_PROCESS, SavedCalibration};
 pub use capture::{CaptureSummary, Capturer, Ports};
 pub use error::{Error, Result};
 pub use frame::{Frame, GrayImage};
