@@ -13,6 +13,7 @@ pub mod geometry;
 pub mod matching;
 pub mod ports;
 pub mod settings;
+pub mod still;
 pub mod stitch;
 pub mod window;
 
@@ -25,5 +26,6 @@ pub use geometry::{Offset, Point, Rect, Size};
 pub use matching::{OffsetMatch, measure_offset};
 pub use ports::{Clock, CoreEvent, Drag, EventSink, FrameSource, Pointer, TileId, TileStore};
 pub use settings::{CaptureSettings, ZoomLevel};
+pub use still::{StillFrame, StillOptions, frame_difference, wait_for_still};
 pub use stitch::{StitchSummary, Stitcher};
 pub use window::WindowInfo;
