@@ -37,30 +37,60 @@ describe("ipc on the mock platform", () => {
 
   it("saves and loads mock calibration by window title and level", async () => {
     const windows = await ipc.listWindows();
-    const crop = {
+    const cropL1 = {
+      origin: { x: 20, y: 30 },
+      size: { width: 840, height: 880 },
+    };
+    const cropL2 = {
       origin: { x: 60, y: 80 },
       size: { width: 760, height: 800 },
     };
+
+    // Only L2 calibrated: L2 returns L2 crop; L1 returns full client (no fallback).
     await ipc.saveCalibration({
       windowId: windows[0].id,
       level: "L2",
-      crop,
+      crop: cropL2,
     });
     const loaded = await ipc.loadCalibration(windows[0].title, "L2");
     expect(loaded).toEqual({
       clientSize: windows[0].clientSize,
       level: "L2",
-      crop,
+      crop: cropL2,
     });
     expect(await ipc.loadCalibration(windows[0].title, "L1")).toBeNull();
 
-    const cropped = await ipc.saveTestFrame(windows[0].id);
-    expect(cropped).toEqual({
+    const fullWhenL1Uncalibrated = await ipc.saveTestFrame(windows[0].id, "L1");
+    expect(fullWhenL1Uncalibrated).toEqual({
       path: expect.stringMatching(/\.bmp$/),
-      width: crop.size.width,
-      height: crop.size.height,
+      width: windows[0].clientSize.width,
+      height: windows[0].clientSize.height,
+      waitedMs: null,
+    });
+
+    // Now calibrate L1 too: L1 picked -> L1 crop; L2 picked -> L2 crop; level remembered.
+    await ipc.saveCalibration({
+      windowId: windows[0].id,
+      level: "L1",
+      crop: cropL1,
+    });
+    const l1Shot = await ipc.saveTestFrame(windows[0].id, "L1");
+    expect(l1Shot).toEqual({
+      path: expect.stringMatching(/\.bmp$/),
+      width: cropL1.size.width,
+      height: cropL1.size.height,
       waitedMs: 100,
     });
+    expect((await ipc.getSettings(windows[0].title)).testFrameLevel).toBe("L1");
+
+    const l2Shot = await ipc.saveTestFrame(windows[0].id, "L2");
+    expect(l2Shot).toEqual({
+      path: expect.stringMatching(/\.bmp$/),
+      width: cropL2.size.width,
+      height: cropL2.size.height,
+      waitedMs: 100,
+    });
+    expect((await ipc.getSettings(windows[0].title)).testFrameLevel).toBe("L2");
   });
 
   it("stitches and opens a mock capture output with the StitchSummary shape", async () => {

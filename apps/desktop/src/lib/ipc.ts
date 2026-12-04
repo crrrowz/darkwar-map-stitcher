@@ -47,6 +47,7 @@ export interface Calibration {
 
 export interface AppSettings {
   gameProcessName: string;
+  testFrameLevel?: ZoomLevel;
 }
 
 export interface CaptureSettings {
@@ -106,11 +107,12 @@ export const ipc = {
   listWindows: () => platform.invoke<WindowInfo[]>("list_windows"),
   findGame: (processName: string) =>
     platform.invoke<WindowInfo | null>("find_game", { processName }),
-  getSettings: () => platform.invoke<AppSettings>("get_settings"),
+  getSettings: (windowTitle?: string) =>
+    platform.invoke<AppSettings>("get_settings", { windowTitle }),
   saveSettings: (settings: AppSettings) =>
     platform.invoke<AppSettings>("save_settings", { settings }),
-  saveTestFrame: (windowId: string) =>
-    platform.invoke<TestFrameResult>("save_test_frame", { windowId }),
+  saveTestFrame: (windowId: string, level: ZoomLevel = "L2") =>
+    platform.invoke<TestFrameResult>("save_test_frame", { windowId, level }),
   capturePreview: (windowId: string) =>
     platform.invoke<PreviewResult>("capture_preview", { windowId }),
   saveCalibration: (input: CalibrationInput) =>

@@ -27,6 +27,9 @@ const en = {
   continue: "Continue to calibration",
   saveTestFrame: "Save test frame",
   savingTestFrame: "Saving test frame…",
+  testLevelLabel: "Test frame level",
+  testLevelShortL1: "L1",
+  testLevelShortL2: "L2",
   savedTestFrame: "Saved {w} × {h} px frame to {path}",
   savedTestFrameStill:
     "Saved {w} × {h} px frame (settled in {ms} ms) to {path}",
@@ -83,6 +86,9 @@ const ar: Record<StringKey, string> = {
   continue: "متابعة إلى المعايرة",
   saveTestFrame: "حفظ إطار تجريبي",
   savingTestFrame: "جارٍ حفظ الإطار التجريبي…",
+  testLevelLabel: "مستوى الإطار التجريبي",
+  testLevelShortL1: "L1",
+  testLevelShortL2: "L2",
   savedTestFrame: "تم حفظ إطار بحجم {w} × {h} بكسل في {path}",
   savedTestFrameStill:
     "تم حفظ إطار بحجم {w} × {h} بكسل (استقر خلال {ms} مللي ثانية) في {path}",

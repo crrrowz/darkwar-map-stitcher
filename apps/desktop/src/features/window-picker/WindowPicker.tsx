@@ -6,6 +6,7 @@ import {
   isCommandError,
   type TestFrameResult,
   type WindowInfo,
+  type ZoomLevel,
 } from "../../lib/ipc";
 import {
   actionsDisabledForStatus,
@@ -29,12 +30,18 @@ type SaveTest =
 interface WindowPickerProps {
   processName: string;
   showAllWindows: boolean;
+  testLevel: ZoomLevel;
+  onTestLevelChange: (level: ZoomLevel) => void;
+  onWindowSeen: (title: string) => void;
   onCalibrate: (window: WindowInfo) => void;
 }
 
 export function WindowPicker({
   processName,
   showAllWindows,
+  testLevel,
+  onTestLevelChange,
+  onWindowSeen,
   onCalibrate,
 }: WindowPickerProps) {
   const { t } = useStrings();
@@ -83,6 +90,14 @@ export function WindowPicker({
 
   const gameWindow = gameStatus.kind === "online" ? gameStatus.window : null;
   const activeWindow = debugSelected ?? gameWindow;
+  const activeTitle = activeWindow?.title ?? null;
+
+  useEffect(() => {
+    if (activeTitle) {
+      onWindowSeen(activeTitle);
+    }
+  }, [activeTitle, onWindowSeen]);
+
   const buttonsDisabled = debugSelected
     ? false
     : actionsDisabledForStatus(gameStatus);
@@ -90,7 +105,7 @@ export function WindowPicker({
   function handleSaveTestFrame() {
     if (!activeWindow) return;
     setSaveTest({ state: "saving" });
-    ipc.saveTestFrame(activeWindow.id).then(
+    ipc.saveTestFrame(activeWindow.id, testLevel).then(
       (result) => setSaveTest({ state: "saved", result }),
       (error: unknown) => {
         setSaveTest({ state: "error", error });
@@ -186,6 +201,31 @@ export function WindowPicker({
             )}
           </div>
           <div className="foot-actions">
+            <div
+              className="level-group"
+              role="radiogroup"
+              aria-label={t("testLevelLabel")}
+            >
+              {(["L1", "L2"] as const).map((lvl) => (
+                <label
+                  key={lvl}
+                  className={testLevel === lvl ? "pill active" : "pill"}
+                >
+                  <input
+                    type="radio"
+                    name="test-frame-level"
+                    value={lvl}
+                    checked={testLevel === lvl}
+                    onChange={() => onTestLevelChange(lvl)}
+                  />
+                  <span>
+                    {lvl === "L1"
+                      ? t("testLevelShortL1")
+                      : t("testLevelShortL2")}
+                  </span>
+                </label>
+              ))}
+            </div>
             <button
               type="button"
               disabled={buttonsDisabled || saveTest.state === "saving"}

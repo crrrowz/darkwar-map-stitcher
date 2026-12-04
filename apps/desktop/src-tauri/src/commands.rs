@@ -48,13 +48,16 @@ pub fn find_game(process_name: String) -> CmdResult<Option<WindowInfo>> {
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     game_process_name: String,
+    test_frame_level: Option<ZoomLevel>,
 }
 
 #[tauri::command]
-pub fn get_settings(app: AppHandle) -> CmdResult<AppSettings> {
+pub fn get_settings(app: AppHandle, window_title: Option<String>) -> CmdResult<AppSettings> {
     let config = load_app_config(&app)?;
+    let level = config.effective_test_frame_level(window_title.as_deref());
     Ok(AppSettings {
         game_process_name: config.game_process_name,
+        test_frame_level: Some(level),
     })
 }
 
@@ -66,9 +69,14 @@ pub fn save_settings(app: AppHandle, settings: AppSettings) -> CmdResult<AppSett
     }
     let mut config = load_app_config(&app)?;
     config.game_process_name = trimmed.clone();
+    if let Some(level) = settings.test_frame_level {
+        config.test_frame_level = Some(level);
+    }
     save_app_config(&app, &config)?;
+    let effective = config.effective_test_frame_level(None);
     Ok(AppSettings {
         game_process_name: trimmed,
+        test_frame_level: Some(effective),
     })
 }
 
@@ -82,8 +90,12 @@ pub struct TestFrameResult {
 }
 
 #[tauri::command]
-pub async fn save_test_frame(app: AppHandle, window_id: String) -> CmdResult<TestFrameResult> {
-    tauri::async_runtime::spawn_blocking(move || save_test_frame_sync(&app, window_id))
+pub async fn save_test_frame(
+    app: AppHandle,
+    window_id: String,
+    level: ZoomLevel,
+) -> CmdResult<TestFrameResult> {
+    tauri::async_runtime::spawn_blocking(move || save_test_frame_sync(&app, window_id, level))
         .await
         .map_err(|e| CommandError {
             code: "port",
@@ -91,16 +103,22 @@ pub async fn save_test_frame(app: AppHandle, window_id: String) -> CmdResult<Tes
         })?
 }
 
-fn save_test_frame_sync(app: &AppHandle, window_id: String) -> CmdResult<TestFrameResult> {
+fn save_test_frame_sync(
+    app: &AppHandle,
+    window_id: String,
+    level: ZoomLevel,
+) -> CmdResult<TestFrameResult> {
     let mut source = WinFrameSource {
         window_id: window_id.clone(),
     };
     let client_size = source.client_size()?;
     let window_title = mapstitch_win::window_title(&window_id)?;
-    let config = load_app_config(app)?;
-    let fitting = config
-        .find_fitting_calibration(&window_title, ZoomLevel::L2, client_size)
-        .or_else(|| config.find_fitting_calibration(&window_title, ZoomLevel::L1, client_size));
+    let mut config = load_app_config(app)?;
+    if config.test_frame_level != Some(level) {
+        config.test_frame_level = Some(level);
+        save_app_config(app, &config)?;
+    }
+    let fitting = config.calibration_for_test_frame(&window_title, level, client_size);
 
     let (frame, waited_ms) = if let Some(cal) = fitting {
         let clock = SystemClock::new();

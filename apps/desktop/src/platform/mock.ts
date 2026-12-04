@@ -60,6 +60,7 @@ function mockMapSvgDataUrl(
 
 let activeWindows = [...MOCK_WINDOWS];
 let mockGameProcessName = "DarkWar.exe";
+let mockTestFrameLevel: "L1" | "L2" | null = null;
 
 export function setMockWindows(windows: typeof MOCK_WINDOWS) {
   activeWindows = [...windows];
@@ -68,6 +69,8 @@ export function setMockWindows(windows: typeof MOCK_WINDOWS) {
 export function resetMockState() {
   activeWindows = [...MOCK_WINDOWS];
   mockGameProcessName = "DarkWar.exe";
+  mockTestFrameLevel = null;
+  mockCalibrations.clear();
 }
 
 const mockCalibrations = new Map<
@@ -105,25 +108,49 @@ const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
         : best,
     );
   },
-  get_settings: () => ({ gameProcessName: mockGameProcessName }),
+  get_settings: (args) => {
+    const title =
+      typeof args?.windowTitle === "string" ? args.windowTitle : undefined;
+    let level = mockTestFrameLevel;
+    if (!level && title) {
+      const entries = [...mockCalibrations.values()].filter((_, idx) =>
+        [...mockCalibrations.keys()][idx].startsWith(`${title}::`),
+      );
+      const last = entries[entries.length - 1];
+      if (last && (last.level === "L1" || last.level === "L2")) {
+        level = last.level;
+      }
+    }
+    return {
+      gameProcessName: mockGameProcessName,
+      testFrameLevel: level ?? "L2",
+    };
+  },
   save_settings: (args) => {
-    const s = args?.settings as { gameProcessName?: string } | undefined;
+    const s = args?.settings as
+      { gameProcessName?: string; testFrameLevel?: "L1" | "L2" } | undefined;
     const trimmed = (s?.gameProcessName ?? "").trim();
     if (!trimmed) {
       throw { code: "invalid", message: "game process name must not be empty" };
     }
     mockGameProcessName = trimmed;
-    return { gameProcessName: mockGameProcessName };
+    if (s?.testFrameLevel === "L1" || s?.testFrameLevel === "L2") {
+      mockTestFrameLevel = s.testFrameLevel;
+    }
+    return {
+      gameProcessName: mockGameProcessName,
+      testFrameLevel: mockTestFrameLevel ?? "L2",
+    };
   },
   save_test_frame: (args) => {
     const id = typeof args?.windowId === "string" ? args.windowId : "";
+    const level: "L1" | "L2" = args?.level === "L1" ? "L1" : "L2";
     const win = activeWindows.find((w) => w.id === id);
     if (!win) {
       throw { code: "invalid", message: `mock: unknown window ${id}` };
     }
-    const cal =
-      mockCalibrations.get(calKey(win.title, "L2")) ??
-      mockCalibrations.get(calKey(win.title, "L1"));
+    mockTestFrameLevel = level;
+    const cal = mockCalibrations.get(calKey(win.title, level));
     const fits =
       cal &&
       cal.clientSize.width === win.clientSize.width &&
@@ -175,6 +202,9 @@ const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
       level: input.level,
       crop: input.crop,
     });
+    if (input.level === "L1" || input.level === "L2") {
+      mockTestFrameLevel = input.level;
+    }
     return null;
   },
   load_calibration: (args) => {

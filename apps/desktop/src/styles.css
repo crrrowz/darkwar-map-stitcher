@@ -226,6 +226,7 @@ input:focus-visible {
 .foot-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 0.5rem;
   flex-shrink: 0;
 }

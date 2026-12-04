@@ -1,9 +1,14 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { CalibrationScreen } from "./features/calibration/CalibrationScreen";
 import { WindowPicker } from "./features/window-picker/WindowPicker";
 import { formatCommandError } from "./lib/errors";
 import { useStrings } from "./lib/i18n";
-import { backendAvailable, ipc, type WindowInfo } from "./lib/ipc";
+import {
+  backendAvailable,
+  ipc,
+  type WindowInfo,
+  type ZoomLevel,
+} from "./lib/ipc";
 
 const DEFAULT_PROCESS_NAME = "DarkWar.exe";
 
@@ -12,6 +17,7 @@ export function App() {
   const [calibrating, setCalibrating] = useState<WindowInfo | null>(null);
   const [processName, setProcessName] = useState(DEFAULT_PROCESS_NAME);
   const [draftProcess, setDraftProcess] = useState(DEFAULT_PROCESS_NAME);
+  const [testLevel, setTestLevel] = useState<ZoomLevel>("L2");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [showAllWindows, setShowAllWindows] = useState(false);
   const [settingsMsg, setSettingsMsg] = useState<{
@@ -24,10 +30,32 @@ export function App() {
       (s) => {
         setProcessName(s.gameProcessName);
         setDraftProcess(s.gameProcessName);
+        if (s.testFrameLevel) {
+          setTestLevel(s.testFrameLevel);
+        }
       },
       () => {
         // Keep default process name if settings file cannot be read yet.
       },
+    );
+  }, []);
+
+  function handleChangeTestLevel(level: ZoomLevel) {
+    setTestLevel(level);
+    void ipc.saveSettings({
+      gameProcessName: processName,
+      testFrameLevel: level,
+    });
+  }
+
+  const handleWindowSeen = useCallback((title: string) => {
+    ipc.getSettings(title).then(
+      (s) => {
+        if (s.testFrameLevel) {
+          setTestLevel(s.testFrameLevel);
+        }
+      },
+      () => {},
     );
   }, []);
 
@@ -127,13 +155,19 @@ export function App() {
           {calibrating ? (
             <CalibrationScreen
               windowInfo={calibrating}
-              onBack={() => setCalibrating(null)}
+              onBack={() => {
+                handleWindowSeen(calibrating.title);
+                setCalibrating(null);
+              }}
               onWindowLost={() => setCalibrating(null)}
             />
           ) : (
             <WindowPicker
               processName={processName}
               showAllWindows={showAllWindows}
+              testLevel={testLevel}
+              onTestLevelChange={handleChangeTestLevel}
+              onWindowSeen={handleWindowSeen}
               onCalibrate={setCalibrating}
             />
           )}
