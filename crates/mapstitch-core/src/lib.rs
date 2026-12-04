@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bmp;
+pub mod calibration;
 pub mod capture;
 pub mod error;
 pub mod frame;
@@ -16,6 +17,7 @@ pub mod stitch;
 pub mod window;
 
 pub use bmp::encode_bmp;
+pub use calibration::Calibration;
 pub use capture::{CaptureSummary, Capturer, Ports};
 pub use error::{Error, Result};
 pub use frame::{Frame, GrayImage};
