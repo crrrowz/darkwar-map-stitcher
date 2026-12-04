@@ -27,6 +27,11 @@ Reviewer notes carried in:
   (DEFAULT_EDGE_UNCHANGED_THRESHOLD), unsure matches keep going (guessed step = last good step,
   total marked partial, gives up after DEFAULT_MAX_UNSURE_IN_ROW), and the survey rectifies when a
   saved perspective fits. P3B-RUN must use the same edge rule and the same rectification.
+- FIX-SURVEY-2 (lead): the survey gave false "Zoom changed" stops: it compared the live frame
+  with the reference frame of an older pass, taken at another spot of the tilted map. Survey
+  passes no longer check zoom; a width pass replaces the reference. P3B-RUN does the zoom check
+  only after it returns to the reference corner (same spot), and a game zoom step (D20) is far
+  bigger than 3 %: treat "Inconclusive at the corner" as a zoom change too.
 - P1C-REV-1: in the real stitched L2 strip (`output\real-20261204-153948_L2-20261204-222641`) game
   banners ("You got Lv.9 Boomer Spoils!") are baked into the map, once as a cut half banner. A
   keyframe must not contain a banner: detect the banner band (a dark horizontal strip that stays
