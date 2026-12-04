@@ -15,7 +15,7 @@ pub mod window;
 
 pub use capture::{CaptureSummary, Capturer, Ports};
 pub use error::{Error, Result};
-pub use frame::Frame;
+pub use frame::{Frame, GrayImage};
 pub use geometry::{Offset, Point, Rect, Size};
 pub use ports::{Clock, CoreEvent, Drag, EventSink, FrameSource, Pointer, TileId, TileStore};
 pub use settings::{CaptureSettings, ZoomLevel};
