@@ -18,6 +18,7 @@ pub mod ports;
 pub mod preview;
 pub mod pyramid;
 pub mod recorder;
+pub mod scale;
 pub mod settings;
 pub mod solver;
 pub mod still;
@@ -51,6 +52,7 @@ pub use recorder::{
     DEFAULT_RECORDING_INTERVAL_MS, DEFAULT_RECORDING_MAX_FRAMES, DEFAULT_STOP_POLL_MS,
     RecordOptions, RecordSummary, record_frames,
 };
+pub use scale::{ScaleCheck, ScaleStatus, check_scale};
 pub use settings::{CaptureSettings, ZoomLevel};
 pub use solver::{LinkResidual, SolveResult, solve_positions};
 pub use still::{StillFrame, StillOptions, frame_difference, wait_for_still};
