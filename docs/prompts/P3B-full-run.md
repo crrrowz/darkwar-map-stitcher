@@ -1,6 +1,7 @@
 # Prompt — P3B: full capture run from the survey + keyframes + coverage map + stitch
 
-Status: **send after P3A is merged and the owner has a good L1 survey.** Written: 2026-12-04.
+Status: **send after P3A and P1C are merged and the owner has a good L1 survey** (keyframes are
+rectified with the P1C perspective before they are stored and stitched). Written: 2026-12-04.
 Phase 3b of `docs/planning/plan.md` (done when: the owner presses Run once and gets a complete
 stitched L1 map that opens in Chrome with no seam > 2 px). Heavy builds: yes. New dependencies:
 none expected. API change: start_capture / stop_capture become real; capture events flow; stitch
