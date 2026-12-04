@@ -51,13 +51,29 @@ pub fn window_title(window_id: &str) -> Result<String> {
     Ok(unsafe { window_list::read_window_title(hwnd) })
 }
 
-/// Captures frames of one game window (HWND kept as text).
-#[derive(Debug, Clone)]
+/// Captures frames of one game window (HWND kept as text), reusing one WGC session across grabs.
 pub struct WinFrameSource {
     pub window_id: String,
+    wgc: Option<capture::WgcSession>,
+}
+
+impl std::fmt::Debug for WinFrameSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WinFrameSource")
+            .field("window_id", &self.window_id)
+            .field("session_open", &self.wgc.is_some())
+            .finish()
+    }
 }
 
 impl WinFrameSource {
+    pub fn new(window_id: impl Into<String>) -> Self {
+        Self {
+            window_id: window_id.into(),
+            wgc: None,
+        }
+    }
+
     /// Queries the window's current client area size in physical pixels.
     pub fn client_size(&self) -> Result<mapstitch_core::Size> {
         capture::query_client_size(&self.window_id)
@@ -66,7 +82,7 @@ impl WinFrameSource {
 
 impl FrameSource for WinFrameSource {
     fn grab(&mut self, region: Rect) -> Result<Frame> {
-        capture::grab_window_region(&self.window_id, region)
+        capture::grab_window_region_with_session(&self.window_id, region, &mut self.wgc)
     }
 }
 

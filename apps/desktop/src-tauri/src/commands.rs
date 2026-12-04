@@ -111,9 +111,7 @@ fn save_test_frame_sync(
     window_id: String,
     level: ZoomLevel,
 ) -> CmdResult<TestFrameResult> {
-    let mut source = WinFrameSource {
-        window_id: window_id.clone(),
-    };
+    let mut source = WinFrameSource::new(window_id.clone());
     let client_size = source.client_size()?;
     let window_title = mapstitch_win::window_title(&window_id)?;
     let mut config = load_app_config(app)?;
@@ -170,7 +168,7 @@ pub async fn capture_preview(window_id: String) -> CmdResult<PreviewResult> {
 }
 
 fn capture_preview_sync(window_id: String) -> CmdResult<PreviewResult> {
-    let mut source = WinFrameSource { window_id };
+    let mut source = WinFrameSource::new(window_id);
     let client_size = source.client_size()?;
     let region = Rect::new(0, 0, client_size.width, client_size.height);
     let frame = source.grab(region)?;
@@ -220,9 +218,7 @@ pub struct CalibrationInput {
 
 #[tauri::command]
 pub fn save_calibration(app: AppHandle, input: CalibrationInput) -> CmdResult<()> {
-    let source = WinFrameSource {
-        window_id: input.window_id.clone(),
-    };
+    let source = WinFrameSource::new(input.window_id.clone());
     let client_size = source.client_size()?;
     let window_title = mapstitch_win::window_title(&input.window_id)?;
     let calibration = Calibration {
@@ -292,9 +288,7 @@ pub fn start_recording(
         }
     }
 
-    let source = WinFrameSource {
-        window_id: window_id.clone(),
-    };
+    let source = WinFrameSource::new(window_id.clone());
     let client_size = source.client_size()?;
     let window_title = mapstitch_win::window_title(&window_id)?;
     let mut config = load_app_config(&app)?;
@@ -341,7 +335,7 @@ pub fn start_recording(
         .name("frame-recorder".into())
         .spawn(move || {
             let _guard = ActiveRecordingGuard { slot };
-            let mut frames = WinFrameSource { window_id };
+            let mut frames = WinFrameSource::new(window_id);
             let mut store = DiskTileStore::new(folder_path);
             let clock = SystemClock::new();
             let sink = TauriEventSink(app);
