@@ -4,8 +4,7 @@ use crate::error::{Error, Result};
 use crate::frame::{Frame, GrayImage};
 use crate::geometry::{Offset, Size};
 use crate::matching::{
-    edge_centroid_in_block, local_high_pass_pixels, measure_offset, patch_stats, patch_zncc,
-    suppress_stationary_overlays,
+    local_high_pass_pixels, measure_offset, patch_stats, patch_zncc, suppress_stationary_overlays,
 };
 use crate::still::frame_difference;
 
@@ -388,7 +387,10 @@ fn collect_block_observations(
         let a = keyframes[k];
         let b = keyframes[k + 1];
         let m = measure_offset(&frames[a], &frames[b], Offset::ZERO, search_step)?;
-        if m.confident {
+        // Unrectified tilted frames can score < 0.50 in plain-translation ZNCC even when
+        // the overlap center offset is accurate within a few pixels; accept >= 0.22 here
+        // and let `measure_pair_blocks` validate local patch ZNCC >= 0.58.
+        if m.score >= 0.22 {
             step_offsets.push((a, b, m.offset));
             if chain_ok && let Some(prev) = cum[k] {
                 cum.push(Some(prev + m.offset));
@@ -445,7 +447,7 @@ fn collect_block_observations(
             exp,
             Size::new(size.width / 5, size.height / 5),
         )?;
-        if !m.confident {
+        if m.score < 0.20 {
             continue;
         }
         let pair_blocks =
@@ -646,6 +648,44 @@ fn parabolic_peak(left: f64, center: f64, right: f64) -> f64 {
         return 0.0;
     }
     (0.5 * (left - right) / denom).clamp(-0.5, 0.5)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn edge_centroid_in_block(
+    p_hp: &GrayImage,
+    mpx: usize,
+    mpy: usize,
+    n_hp: &GrayImage,
+    mnx: usize,
+    mny: usize,
+    bw: usize,
+    bh: usize,
+) -> (f64, f64) {
+    let pw = p_hp.size().width as usize;
+    let nw = n_hp.size().width as usize;
+    let pp = p_hp.pixels();
+    let np = n_hp.pixels();
+    let (mut sx, mut sy, mut sw) = (0.0f64, 0.0f64, 0.0f64);
+    for y in 0..bh {
+        let pr = &pp[(mpy + y) * pw + mpx..(mpy + y) * pw + mpx + bw];
+        let nr = &np[(mny + y) * nw + mnx..(mny + y) * nw + mnx + bw];
+        let yf = y as f64 + 0.5;
+        for (x, (&a, &b)) in pr.iter().zip(nr.iter()).enumerate() {
+            let ea = a.abs_diff(128) as f64;
+            let eb = b.abs_diff(128) as f64;
+            let w = ea * eb;
+            if w > 64.0 {
+                sx += w * (x as f64 + 0.5);
+                sy += w * yf;
+                sw += w;
+            }
+        }
+    }
+    if sw > 0.0 {
+        (sx / sw, sy / sw)
+    } else {
+        (bw as f64 * 0.5, bh as f64 * 0.5)
+    }
 }
 
 fn eval_residuals(

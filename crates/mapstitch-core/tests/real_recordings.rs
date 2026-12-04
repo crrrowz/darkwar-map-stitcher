@@ -5,13 +5,14 @@
 //!   MAPSTITCH_RECORDINGS="20261204-153948_L2;20261204-153802_L1;20261204-153902_L2;20261204-153830_L1;hard/L2-top-edge" `
 //!   cargo test -p mapstitch-core --release --test real_recordings -- --ignored --nocapture
 
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use mapstitch_core::{
-    Frame, Offset, OffsetMatch, Size, decode_bmp, encode_bmp, fit_perspective_from_frames,
-    frame_difference, measure_offset,
+    Frame, Offset, OffsetMatch, Perspective, Size, decode_bmp, encode_bmp,
+    fit_perspective_from_frames, frame_difference, measure_offset,
 };
 
 const STILL_THRESHOLD: f32 = 1.5;
@@ -164,7 +165,7 @@ fn write_blend_overlay(path: &Path, a: &Frame, b: &Frame, offset: Offset) {
             let pa = a_row.and_then(|r| {
                 if wx >= 0 && wx < w {
                     let i = wx as usize * 4;
-                    Some(&r[i..i + 4])
+                    (r[i + 3] > 0).then_some(&r[i..i + 4])
                 } else {
                     None
                 }
@@ -172,7 +173,7 @@ fn write_blend_overlay(path: &Path, a: &Frame, b: &Frame, offset: Offset) {
             let pb = b_row.and_then(|r| {
                 if bx >= 0 && bx < w {
                     let i = bx as usize * 4;
-                    Some(&r[i..i + 4])
+                    (r[i + 3] > 0).then_some(&r[i..i + 4])
                 } else {
                     None
                 }
@@ -223,12 +224,18 @@ struct SetReport {
     overlays: Vec<PathBuf>,
 }
 
-fn evaluate_set(name: &str, dir: &Path, mode: SetMode, out_dir: &Path) -> SetReport {
-    let frames = load_frames(dir);
-    let (strict_still_frames, keyframes) = select_keyframes(dir, &frames);
+fn evaluate_set(
+    name: &str,
+    dir: &Path,
+    mode: SetMode,
+    out_dir: &Path,
+    persp_cache: &mut HashMap<Size, Perspective>,
+) -> SetReport {
+    let raw_frames = load_frames(dir);
+    let (strict_still_frames, keyframes) = select_keyframes(dir, &raw_frames);
     let mut report = SetReport {
         name: name.to_string(),
-        total_frames: frames.len(),
+        total_frames: raw_frames.len(),
         strict_still_frames,
         keyframes: keyframes.len(),
         step_total: 0,
@@ -247,6 +254,42 @@ fn evaluate_set(name: &str, dir: &Path, mode: SetMode, out_dir: &Path) -> SetRep
         return report;
     }
 
+    let raw_size = raw_frames[keyframes[0]].1.size();
+    let persp = if let Some(&cached) = persp_cache.get(&raw_size) {
+        cached
+    } else {
+        let just_frames: Vec<Frame> = raw_frames.iter().map(|(_, f)| f.clone()).collect();
+        let fit = fit_perspective_from_frames(&just_frames).unwrap_or_else(|e| {
+            panic!("fit_perspective_from_frames failed for {name}: {e}");
+        });
+        println!(
+            "  fitted perspective for {name} ({}x{}): tilt_y={:.6e}, tilt_x={:.6e}, rms={:.3}->{:.3} px, max={:.3}->{:.3} px",
+            raw_size.width,
+            raw_size.height,
+            fit.perspective.tilt_y,
+            fit.perspective.tilt_x,
+            fit.rms_before_px,
+            fit.rms_after_px,
+            fit.max_before_px,
+            fit.max_after_px,
+        );
+        persp_cache.insert(raw_size, fit.perspective);
+        fit.perspective
+    };
+
+    let frames: Vec<(String, Frame)> = raw_frames
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (stem, f))| {
+            if keyframes.contains(&idx) {
+                let rect = persp.rectify(&f).expect("rectify keyframe");
+                (stem, rect)
+            } else {
+                (stem, f)
+            }
+        })
+        .collect();
+
     let size = frames[keyframes[0]].1.size();
     let search40 = Size::new(
         (size.width as f32 * 0.95).round() as u32,
@@ -258,10 +301,12 @@ fn evaluate_set(name: &str, dir: &Path, mode: SetMode, out_dir: &Path) -> SetRep
     );
 
     println!(
-        "=== SET {name} ({} total, {} strict-still, {} keyframes, {}x{}, mode={}) ===",
+        "=== SET {name} ({} total, {} strict-still, {} keyframes, raw {}x{} -> rect {}x{}, mode={}) ===",
         frames.len(),
         strict_still_frames,
         keyframes.len(),
+        raw_size.width,
+        raw_size.height,
         size.width,
         size.height,
         if mode == SetMode::PassTarget {
@@ -412,7 +457,7 @@ fn evaluate_set(name: &str, dir: &Path, mode: SetMode, out_dir: &Path) -> SetRep
 
             if overlay_count < 5 {
                 let overlay_path = out_dir.join(format!(
-                    "{name}-{}-{}-overlay.bmp",
+                    "{name}-{}-{}-rect-overlay.bmp",
                     frames[a].0, frames[c].0
                 ));
                 write_blend_overlay(&overlay_path, &frames[a].1, &frames[c].1, fwd.offset);
@@ -436,6 +481,7 @@ fn real_recordings() {
     let out_dir = recordings_out_dir();
     let mut reports = Vec::new();
     let mut hard_failures = Vec::new();
+    let mut persp_cache: HashMap<Size, Perspective> = HashMap::new();
 
     for spec in raw.split(';') {
         let Some((name, path)) = resolve_recording_dir(spec) else {
@@ -446,7 +492,7 @@ fn real_recordings() {
             continue;
         };
         let mode = default_mode_for_name(&name);
-        let rep = evaluate_set(&name, &path, mode, &out_dir);
+        let rep = evaluate_set(&name, &path, mode, &out_dir, &mut persp_cache);
         if mode == SetMode::PassTarget && !rep.failures.is_empty() {
             hard_failures.extend(rep.failures.clone());
         }
