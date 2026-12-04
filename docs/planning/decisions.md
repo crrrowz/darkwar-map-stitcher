@@ -55,3 +55,12 @@ changed only by a new entry that names the one it replaces.
   `Win32_System_WinRT_Direct3D11`, `Win32_System_WinRT_Graphics_Capture`,
   `Win32_UI_WindowsAndMessaging`, `Graphics`, `Graphics_Capture`,
   `Graphics_DirectX`, `Graphics_DirectX_Direct3D11`.
+- **D16 — 2026-12-04 — Add `jpeg-encoder = "0.7"` (`0.7.1`) and `Win32_UI_Shell`
+  to `crates/mapstitch-win` (owner approved).** Pure-Rust JPEG encoder (license
+  `(MIT OR Apache-2.0) AND IJG`) encodes DZI pyramid tiles at quality 90 inside
+  `DiskTileStore`, keeping `mapstitch-core` pure and encoder-free. `Win32_UI_Shell`
+  on `windows = "0.62"` enables `ShellExecuteW` for `open_output`.
+- **D17 — 2026-12-04 — Vendor OpenSeadragon `6.1.1` in `viewer/openseadragon.min.js`
+  (owner approved, resolves D9).** `BSD-3-Clause`, single local minified file
+  (352,735 bytes, ~353 KB) copied into each stitched output folder so `index.html`
+  works completely offline from `file://` in Chrome with zero CDN or network requests.
