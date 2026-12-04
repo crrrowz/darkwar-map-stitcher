@@ -23,6 +23,7 @@ pub mod settings;
 pub mod solver;
 pub mod still;
 pub mod stitch;
+pub mod survey_plan;
 pub mod tracker;
 pub mod window;
 
@@ -57,5 +58,10 @@ pub use settings::{CaptureSettings, ZoomLevel};
 pub use solver::{LinkResidual, SolveResult, solve_positions};
 pub use still::{StillFrame, StillOptions, frame_difference, wait_for_still};
 pub use stitch::{StitchReport, StitchSummary, Stitcher};
+pub use survey_plan::{
+    DEFAULT_ESTIMATE_STROKE_MS, DEFAULT_SURVEY_OVERLAP, GridEstimate, SurveyEvaluation,
+    SurveyInvalidReason, SurveyRecord, calibration_invalidates_survey, estimate_grid,
+    validate_survey_for_window,
+};
 pub use tracker::{DEFAULT_TRACKER_STILL_THRESHOLD, TrackStep, Tracker, TrackerOptions};
 pub use window::WindowInfo;
