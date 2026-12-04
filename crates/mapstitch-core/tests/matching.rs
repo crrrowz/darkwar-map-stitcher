@@ -3,7 +3,9 @@ mod common;
 use std::time::Instant;
 
 use common::{SynthWorld, WorldKind, add_moving_patches};
-use mapstitch_core::{Error, Frame, Offset, Size, measure_offset, measure_offset_with_min_overlap};
+use mapstitch_core::{
+    Error, Frame, Offset, Size, decode_bmp, measure_offset, measure_offset_with_min_overlap,
+};
 
 const VIEW: Size = Size::new(1600, 800);
 const WORLD: Size = Size::new(4000, 2200);
@@ -316,4 +318,36 @@ fn speed_1600x800_search_960x480_under_200ms() {
     assert!((m.offset.dx - truth.dx).abs() <= 1);
     assert!((m.offset.dy - truth.dy).abs() <= 1);
     assert!(ms <= 200.0, "took {ms:.2} ms, target <= 200 ms");
+}
+
+#[test]
+fn real_l2_long_pair_fixture_within_1px() {
+    let a = decode_bmp(include_bytes!("fixtures/l2_long_a.bmp")).expect("decode l2_long_a");
+    let b = decode_bmp(include_bytes!("fixtures/l2_long_b.bmp")).expect("decode l2_long_b");
+
+    let expected = Offset::new(0, 220);
+    let search = Size::new(100, 234);
+    let m = measure_offset(&a, &b, expected, search).expect("match real L2 long pair fixture");
+
+    assert!(m.confident, "expected confident match, got {m:?}");
+    let truth = Offset::new(-6, 230);
+    assert!(
+        (m.offset.dx - truth.dx).abs() <= 1 && (m.offset.dy - truth.dy).abs() <= 1,
+        "measured={:?} score={:.4} vs expected truth={truth:?}",
+        m.offset,
+        m.score
+    );
+
+    let rev = measure_offset(&b, &a, Offset::new(-truth.dx, -truth.dy), search)
+        .expect("reverse match real L2 long pair fixture");
+    assert!(
+        rev.confident,
+        "expected confident reverse match, got {rev:?}"
+    );
+    assert!(
+        (rev.offset.dx + m.offset.dx).abs() <= 1 && (rev.offset.dy + m.offset.dy).abs() <= 1,
+        "asymmetric forward={:?} reverse={:?}",
+        m.offset,
+        rev.offset
+    );
 }
