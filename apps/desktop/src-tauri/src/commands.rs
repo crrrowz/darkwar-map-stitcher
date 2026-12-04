@@ -2,8 +2,8 @@
 //! Names and argument shapes are the contract in `apps/desktop/src/lib/ipc.ts`.
 
 use mapstitch_core::{
-    CaptureSettings, CaptureSummary, Capturer, Error, FrameSource, Rect, WindowInfo, ZoomLevel,
-    encode_bmp,
+    CaptureSettings, CaptureSummary, Capturer, Error, FrameSource, Rect, Size, WindowInfo,
+    ZoomLevel, encode_bmp, encode_preview,
 };
 use mapstitch_win::WinFrameSource;
 use serde::{Deserialize, Serialize};
@@ -70,6 +70,41 @@ fn save_test_frame_sync(window_id: String) -> CmdResult<TestFrameResult> {
         path: file_path.display().to_string(),
         width: frame.size().width,
         height: frame.size().height,
+    })
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewResult {
+    data_url: String,
+    width: u32,
+    height: u32,
+    scale: u32,
+    client_size: Size,
+}
+
+#[tauri::command]
+pub async fn capture_preview(window_id: String) -> CmdResult<PreviewResult> {
+    tauri::async_runtime::spawn_blocking(move || capture_preview_sync(window_id))
+        .await
+        .map_err(|e| CommandError {
+            code: "port",
+            message: format!("preview task failed: {e}"),
+        })?
+}
+
+fn capture_preview_sync(window_id: String) -> CmdResult<PreviewResult> {
+    let mut source = WinFrameSource { window_id };
+    let client_size = source.client_size()?;
+    let region = Rect::new(0, 0, client_size.width, client_size.height);
+    let frame = source.grab(region)?;
+    let preview = encode_preview(&frame)?;
+    Ok(PreviewResult {
+        data_url: preview.data_url,
+        width: preview.width,
+        height: preview.height,
+        scale: preview.scale,
+        client_size: preview.client_size,
     })
 }
 

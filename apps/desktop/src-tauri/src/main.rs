@@ -10,6 +10,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::list_windows,
             commands::save_test_frame,
+            commands::capture_preview,
             commands::save_calibration,
             commands::start_capture,
             commands::stop_capture,
