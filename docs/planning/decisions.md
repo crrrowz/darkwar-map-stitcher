@@ -80,3 +80,11 @@ changed only by a new entry that names the one it replaces.
 - **D20 — 2026-12-04 — Zoom levels are repeatable steps (owner).** The game zooms in fixed steps.
   L1 = zoomed out as far as it goes; L2 = the farthest step that still shows the loot view (one
   more step out leaves it). Every run still checks the scale against the survey's reference frame.
+- **D21 — 2026-12-04 — Frames are rectified onto a flat ground plane before matching and stitching (P1C).**
+  The game camera is tilted vertically (~5400–5500 px above crop centre to the horizon). Each frame
+  is warped by a per-level, per-crop `Perspective` homography (`to_ground` / `to_screen`) fitted via
+  non-linear least squares / IRLS from recorded pans and saved per `(level, client_size)` in
+  `calibration.json`: measured on main sets at `tilt_y = 1.822514e-4`, `tilt_x = -3.097067e-7`
+  (`L2`, `611x862`, block residual `8.640->0.421 px` RMS) and `tilt_y = 1.830925e-4`,
+  `tilt_x = 2.328862e-7` (`L1`, `869x672`, `7.403->0.562 px` RMS). Rectified frames match with plain
+  2D translation and compose seams by nearest tile centre (`P4A-REV-3`).

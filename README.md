@@ -5,8 +5,11 @@ automatically, captures it, and stitches it into a deep-zoom map you open in
 Chrome. Viewing aid only: it reads pixels from the game window and drags the map
 — nothing else (see `docs/planning/decisions.md`, D3).
 
-Status: phase 0 (scaffold). Plan: [`docs/planning/plan.md`](docs/planning/plan.md).
+Status: phase 1–2 (perspective rectification + Windows capture/calibration). Plan: [`docs/planning/plan.md`](docs/planning/plan.md).
 Rules for AI agents: [`AGENTS.md`](AGENTS.md).
+
+Frames are perspective-rectified per zoom level before matching and DZI stitching (D21), with
+nearest-tile-centre seam composition and a fit action in the app's game card from recorded BMPs.
 
 ## Layout
 
