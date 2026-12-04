@@ -9,17 +9,19 @@ Finished cards are removed from this folder (they stay in git history).
 ## Order to the first full map
 
 ```
-now:            P1B stage A (recorder)  ->  owner records frames  ->  P1B stage B
-after P1B:      P3A (auto drag + snake + stop)  ->  owner runs L1  ->  first stitched map
-then:           phase 5 (L2 at scale, L1/L2 layers), phase 6 (polish)
+now:        owner records 3 sets with the P1B build  ->  P1B stage B (matcher on real frames)
+then:       P3A (live stream, mouse drag, stop safety, survey)  ->  owner measures L1 width + height
+then:       P3B (full run from the survey, keyframes, coverage, stitch)  ->  first stitched L1 map
+then:       phase 5 (L2 at scale, L1/L2 layers), phase 6 (polish)
 ```
 
 ## Open
 
 | ID  | Card | Phase | Status |
 |-----|------|-------|--------|
-| P1B | [Frame recorder + offset matcher on real frames](P1B-matcher-real-frames.md) | 1 | ready to send (stage A: recorder + fixes; owner records; stage B: matcher on the recordings); carries P1A-REV-1, P1A-REV-2, P2B-REV-1, P4A-REV-1, P4A-REV-2 |
-| P3A | [Automatic drag + snake path + edge detection + emergency stop](P3A-auto-drag-snake.md) | 3 | waits for P1B; carries P2A-REV-3 |
+| P1B | [Frame recorder + offset matcher on real frames](P1B-matcher-real-frames.md) | 1 | stage A merged 2026-12-04 (`ce19ea1`); worktree `p1b-real-frames` stays for stage B, which waits for the owner's 3 recordings |
+| P3A | [Live stream + mouse drag + stop safety + map survey](P3A-survey-stream.md) | 3a | waits for P1B stage B; carries P2A-REV-3 |
+| P3B | [Full run from the survey + keyframes + coverage + stitch](P3B-full-run.md) | 3b | waits for P3A and a good L1 survey |
 
 ## Planned (not written yet)
 
@@ -30,17 +32,21 @@ then:           phase 5 (L2 at scale, L1/L2 layers), phase 6 (polish)
 
 ## Owner decisions recorded in cards
 
+- 2026-12-04: capture works like a video with a survey first (D19): width and height passes measure
+  the map, then the full run plans columns from that size and keeps one keyframe per spot.
+- 2026-12-04: zoom levels are repeatable steps (D20): L1 = farthest out; L2 = farthest step that
+  still shows the loot view.
 - 2026-12-04: real frames for the matcher come from a recorder in the app (a 250 ms stream of the
-  calibrated crop while the owner moves the map by hand), not hand-saved pairs or a video file (P1B-REC).
+  calibrated crop while the owner moves the map by hand), not hand-saved pairs or a video file.
 - 2026-12-04: the app targets one game; the picker shows only the game window (process name
-  setting, default `DarkWar.exe`), with online / offline status and automatic re-detection every
-  2–3 s (P2B-GAME).
+  setting, default `DarkWar.exe`), with online / offline status and automatic re-detection.
 
 ## Done
 
 | ID  | Card | Merged |
 |-----|------|--------|
-| P1A | Offset matcher in the core (synthetic fixtures) | 2026-12-04, merge `27d34ee` (lead re-ran checks: max error 0 px, release 49.74 ms) |
-| P2A | Real window list + capture of the game window | 2026-12-04, merge `e18d755` (lead re-ran checks: 49 Rust + 12 UI tests; owner confirmed a correct capture of the real game). P2A-REV-1 (CRLF breaks `pnpm lint` in fresh worktrees) fixed by the lead with `.gitattributes`. |
-| P2B | Calibration box + still frames + game finder | 2026-12-04, merge `8737d3a` via `feat/p2b-p4a-unified` (lead re-ran: clippy clean, 77 Rust + 20 UI tests; owner's manual game check pending) |
-| P4A | Stitch solver + tile pyramid + offline viewer | 2026-12-04, same merge `8737d3a` (synthetic 6000x4000 end-to-end, 184 MiB, 6.45 s; owner's Chrome check pending) |
+| P1A | Offset matcher in the core (synthetic fixtures) | 2026-12-04, merge `27d34ee` |
+| P2A | Real window list + capture of the game window | 2026-12-04, merge `e18d755` (owner confirmed a correct capture) |
+| P2B | Calibration box + still frames + game finder | 2026-12-04, merge `8737d3a` (owner checked crops and a cropped test frame on the live game) |
+| P4A | Stitch solver + tile pyramid + offline viewer | 2026-12-04, merge `8737d3a`; viewer canvas-drawer fix `19d4d85` |
+| P1B (stage A) | Frame recorder, level choice, BMP decoder, 25 % overlap, OSD licence | 2026-12-04, merge `ce19ea1` (lead re-ran pnpm checks + fmt; Rust tests from the agent's report) |
