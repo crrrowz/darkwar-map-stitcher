@@ -6,16 +6,16 @@
 //! (`apps/desktop/src-tauri/windows-app-manifest.xml`), so capture pixels and
 //! input coordinates match on scaled displays.
 
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use mapstitch_core::{
-    Clock, Drag, Error, Frame, FrameSource, Pointer, Rect, Result, TileId, TileStore, WindowInfo,
-};
+use mapstitch_core::{Clock, Drag, Error, Frame, FrameSource, Pointer, Rect, Result, WindowInfo};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
 mod capture;
+mod disk_store;
 mod window_list;
+
+pub use disk_store::DiskTileStore;
 
 /// Formats the current local wall-clock time as `YYYYMMDD-HHMMSS`.
 pub fn local_timestamp_compact() -> String {
@@ -60,36 +60,6 @@ pub struct WinPointer {
 impl Pointer for WinPointer {
     fn drag(&mut self, _drag: &Drag) -> Result<()> {
         Err(Error::NotImplemented("mouse drag"))
-    }
-}
-
-/// Writes one capture's tiles and pyramid under `root` (`output/<date>_<level>/`).
-#[derive(Debug, Clone)]
-pub struct DiskTileStore {
-    pub root: PathBuf,
-}
-
-impl TileStore for DiskTileStore {
-    fn write_tile(&mut self, _id: TileId, _frame: &Frame) -> Result<()> {
-        Err(Error::NotImplemented("tile store"))
-    }
-
-    fn read_tile(&self, _id: TileId) -> Result<Frame> {
-        Err(Error::NotImplemented("tile store"))
-    }
-
-    fn write_pyramid_tile(
-        &mut self,
-        _level: u32,
-        _col: u32,
-        _row: u32,
-        _frame: &Frame,
-    ) -> Result<()> {
-        Err(Error::NotImplemented("tile store"))
-    }
-
-    fn write_file(&mut self, _relative_path: &str, _bytes: &[u8]) -> Result<()> {
-        Err(Error::NotImplemented("tile store"))
     }
 }
 
