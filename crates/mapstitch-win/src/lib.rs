@@ -13,9 +13,11 @@ use mapstitch_core::{
     Clock, Drag, Error, Frame, FrameSource, Pointer, Rect, Result, TileId, TileStore, WindowInfo,
 };
 
+mod window_list;
+
 /// Lists top-level windows the user can pick as the game window.
 pub fn list_windows() -> Result<Vec<WindowInfo>> {
-    Err(Error::NotImplemented("window list"))
+    window_list::enumerate_windows()
 }
 
 /// Captures frames of one game window (HWND kept as text until phase 2).
@@ -106,12 +108,23 @@ mod tests {
 
     #[test]
     fn stubs_report_not_implemented() {
-        assert_eq!(list_windows(), Err(Error::NotImplemented("window list")));
         let mut frames = WinFrameSource {
             window_id: "0".into(),
         };
         assert!(matches!(
             frames.grab(Rect::new(0, 0, 10, 10)),
+            Err(Error::NotImplemented(_))
+        ));
+        let mut pointer = WinPointer {
+            window_id: "0".into(),
+        };
+        assert!(matches!(
+            pointer.drag(&Drag {
+                from: mapstitch_core::Point::new(0, 0),
+                to: mapstitch_core::Point::new(10, 10),
+                move_ms: 100,
+                hold_ms: 50,
+            }),
             Err(Error::NotImplemented(_))
         ));
     }
