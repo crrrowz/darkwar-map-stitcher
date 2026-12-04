@@ -9,9 +9,9 @@ Finished cards are removed from this folder (they stay in git history).
 ## Order to the first full map
 
 ```
-now:        owner records 3 sets with the P1B build  ->  P1B stage B (matcher on real frames)
-then:       P3A (live stream, mouse drag, stop safety, survey)  ->  owner measures L1 width + height
-then:       P3B (full run from the survey, keyframes, coverage, stitch)  ->  first stitched L1 map
+now:        P1C (perspective rectify, seam rule, honest confidence)  ||  P3A (stream, drag, survey)
+            -> owner opens the real stitched strip (P1C) and measures L1 width + height (P3A)
+then:       P3B (full run from the survey, rectified keyframes, coverage, stitch) -> first L1 map
 then:       phase 5 (L2 at scale, L1/L2 layers), phase 6 (polish)
 ```
 
@@ -19,9 +19,9 @@ then:       phase 5 (L2 at scale, L1/L2 layers), phase 6 (polish)
 
 | ID  | Card | Phase | Status |
 |-----|------|-------|--------|
-| P1B | [Frame recorder + offset matcher on real frames](P1B-matcher-real-frames.md) | 1 | stage A merged 2026-12-04 (`ce19ea1`); worktree `p1b-real-frames` stays for stage B, which waits for the owner's 3 recordings |
-| P3A | [Live stream + mouse drag + stop safety + map survey](P3A-survey-stream.md) | 3a | waits for P1B stage B; carries P2A-REV-3 |
-| P3B | [Full run from the survey + keyframes + coverage + stitch](P3B-full-run.md) | 3b | waits for P3A and a good L1 survey |
+| P1C | [Perspective rectification + nearest-centre seams + honest confidence](P1C-perspective-rectify.md) | 1 | ready to send; carries P1B-REV-1..3, P4A-REV-3; owns matching.rs |
+| P3A | [Live stream + mouse drag + stop safety + map survey](P3A-survey-stream.md) | 3a | ready to send (parallel with P1C; must not edit matching.rs); carries P2A-REV-3, P1B-REV-2 |
+| P3B | [Full run from the survey + keyframes + coverage + stitch](P3B-full-run.md) | 3b | waits for P3A + P1C and a good L1 survey |
 
 ## Planned (not written yet)
 
@@ -49,4 +49,4 @@ then:       phase 5 (L2 at scale, L1/L2 layers), phase 6 (polish)
 | P2A | Real window list + capture of the game window | 2026-12-04, merge `e18d755` (owner confirmed a correct capture) |
 | P2B | Calibration box + still frames + game finder | 2026-12-04, merge `8737d3a` (owner checked crops and a cropped test frame on the live game) |
 | P4A | Stitch solver + tile pyramid + offline viewer | 2026-12-04, merge `8737d3a`; viewer canvas-drawer fix `19d4d85` |
-| P1B (stage A) | Frame recorder, level choice, BMP decoder, 25 % overlap, OSD licence | 2026-12-04, merge `ce19ea1` (lead re-ran pnpm checks + fmt; Rust tests from the agent's report) |
+| P1B | Frame recorder + matcher on real recordings | stage A 2026-12-04 merge `ce19ea1`; stage B 2026-12-04 merge `4e9c15f` (main sets pass; lead found 10–25 px perspective doubling in the overlays -> P1C) |

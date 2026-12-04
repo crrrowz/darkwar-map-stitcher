@@ -1,6 +1,7 @@
 # Prompt — P3A: live frame stream + mouse drag + stop safety + map survey (width / height)
 
-Status: **send after P1B stage B is merged** (it needs a matcher proven on real frames).
+Status: **ready to send** (P1B is merged; it can run in parallel with P1C, which owns
+matching.rs: P3A uses measure_offset as it is and must not edit matching.rs).
 Written: 2026-12-04, rewritten the same day from the owner's design (D19, D20). Phase 3a of
 `docs/planning/plan.md` (done when: the app measures the full width and height of the L1 map by
 itself, twice in a row within 1 %, and the owner can stop it at any moment). Heavy builds: yes.
@@ -25,6 +26,12 @@ The owner's design (read it as the product, not as a suggestion):
   13–16 px per unit (~15 000 px square). Use them only as sanity checks in tests and reports.
 
 Reviewer notes carried in:
+- P1B-REV-2 (survey safety): on empty ground at the map edge the P1B matcher returned wrong offsets
+  (up to 409 px) marked confident. P1C makes such matches unconfident. The survey must run its
+  passes inside the map, a margin away from an empty edge, and treat an unconfident step as
+  "edge reached or unsure": stop the pass and say so, never add a guessed step to the total.
+- P1C (perspective): track and sum offsets at the frame centre (correct with or without
+  rectification); use the rectified frames from P1C when they are available.
 - P2A-REV-3: `capture_wgc` (crates/mapstitch-win/src/capture.rs) builds a new D3D device and capture
   session for every frame; a stream needs one session kept open.
 
