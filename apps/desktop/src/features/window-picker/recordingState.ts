@@ -38,6 +38,14 @@ export function isRecordingActive(recording: RecordingUiState): boolean {
   return recording.state === "starting" || recording.state === "recording";
 }
 
+export function canMeasurePerspective(recording: RecordingUiState): boolean {
+  return (
+    recording.state === "finished" &&
+    recording.frames >= 2 &&
+    recording.reason !== "error"
+  );
+}
+
 export function computeGameCardButtonStates(input: {
   actionsDisabled: boolean;
   hasWindow: boolean;

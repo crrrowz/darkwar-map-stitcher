@@ -17,6 +17,8 @@ fn main() {
             commands::capture_preview,
             commands::save_calibration,
             commands::load_calibration,
+            commands::fit_perspective,
+            commands::load_perspective,
             commands::start_recording,
             commands::stop_recording,
             commands::start_capture,

@@ -6,6 +6,7 @@ import {
   isCommandError,
   onRecordingFinished,
   onRecordingProgress,
+  type SavedPerspective,
   type TestFrameResult,
   type WindowInfo,
   type ZoomLevel,
@@ -18,6 +19,7 @@ import {
 } from "./gameStatus";
 import {
   calibrationFitsWindow,
+  canMeasurePerspective,
   computeGameCardButtonStates,
   type RecordingUiState,
 } from "./recordingState";
@@ -32,6 +34,12 @@ type SaveTest =
   | { state: "idle" }
   | { state: "saving" }
   | { state: "saved"; result: TestFrameResult }
+  | { state: "error"; error: unknown };
+
+type PerspectiveMeasure =
+  | { state: "idle" }
+  | { state: "measuring" }
+  | { state: "measured"; saved: SavedPerspective }
   | { state: "error"; error: unknown };
 
 interface WindowPickerProps {
@@ -58,6 +66,12 @@ export function WindowPicker({
     state: "idle",
   });
   const [hasFittingCalibration, setHasFittingCalibration] = useState(false);
+  const [perspectives, setPerspectives] = useState<
+    Record<ZoomLevel, SavedPerspective | null>
+  >({ L1: null, L2: null });
+  const [recordedLevel, setRecordedLevel] = useState<ZoomLevel>(testLevel);
+  const [perspectiveMeasure, setPerspectiveMeasure] =
+    useState<PerspectiveMeasure>({ state: "idle" });
   const [debugLoad, setDebugLoad] = useState<DebugLoad>({ state: "idle" });
   const [debugSelectedId, setDebugSelectedId] = useState<string | null>(null);
   const pollerRef = useRef<GamePoller | null>(null);
@@ -132,6 +146,26 @@ export function WindowPicker({
   }, [activeWindow, testLevel]);
 
   useEffect(() => {
+    let active = true;
+    const clientSize = activeWindow?.clientSize;
+    Promise.all([
+      ipc.loadPerspective("L1", clientSize),
+      ipc.loadPerspective("L2", clientSize),
+    ]).then(
+      ([l1, l2]) => {
+        if (!active) return;
+        setPerspectives({ L1: l1, L2: l2 });
+      },
+      () => {
+        if (active) setPerspectives({ L1: null, L2: null });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [activeWindow]);
+
+  useEffect(() => {
     const offProgress = onRecordingProgress((p) => {
       setRecording({
         state: "recording",
@@ -190,6 +224,8 @@ export function WindowPicker({
   function handleStartRecording() {
     if (!activeWindow) return;
     setSaveTest({ state: "idle" });
+    setPerspectiveMeasure({ state: "idle" });
+    setRecordedLevel(testLevel);
     setRecording({ state: "starting" });
     ipc.startRecording(activeWindow.id, testLevel).then(
       ({ folder }) => {
@@ -207,6 +243,22 @@ export function WindowPicker({
 
   function handleStopRecording() {
     void ipc.stopRecording();
+  }
+
+  function handleMeasurePerspective() {
+    if (!canMeasurePerspective(recording) || recording.state !== "finished") {
+      return;
+    }
+    setPerspectiveMeasure({ state: "measuring" });
+    ipc.fitPerspective(recording.folder, recordedLevel).then(
+      (saved) => {
+        setPerspectives((cur) => ({ ...cur, [saved.level]: saved }));
+        setPerspectiveMeasure({ state: "measured", saved });
+      },
+      (error: unknown) => {
+        setPerspectiveMeasure({ state: "error", error });
+      },
+    );
   }
 
   return (
@@ -239,6 +291,18 @@ export function WindowPicker({
                 ? t("gameOnlineHint", { process: processName })
                 : t("gameOfflineHint", { process: processName })}
             </p>
+            <div className="perspective-badges">
+              {(["L1", "L2"] as const).map((lvl) => (
+                <span key={lvl} className="muted">
+                  {t("perspectiveStatus", {
+                    level: lvl,
+                    state: perspectives[lvl]
+                      ? t("perspectiveMeasured")
+                      : t("perspectiveNotMeasured"),
+                  })}
+                </span>
+              ))}
+            </div>
           </div>
           <button
             type="button"
@@ -295,6 +359,25 @@ export function WindowPicker({
             {recording.state === "error" && (
               <span className="error-note" role="alert">
                 {formatCommandError(recording.error, t)}
+              </span>
+            )}
+            {perspectiveMeasure.state === "measuring" && (
+              <span className="muted" role="status">
+                {t("measuringPerspective")}
+              </span>
+            )}
+            {perspectiveMeasure.state === "measured" && (
+              <span className="muted" role="status">
+                {t("measuredPerspectiveResult", {
+                  level: perspectiveMeasure.saved.level,
+                  rms: perspectiveMeasure.saved.rmsAfterPx.toFixed(2),
+                  max: perspectiveMeasure.saved.maxAfterPx.toFixed(2),
+                })}
+              </span>
+            )}
+            {perspectiveMeasure.state === "error" && (
+              <span className="error-note" role="alert">
+                {formatCommandError(perspectiveMeasure.error, t)}
               </span>
             )}
             {(recording.state === "idle" || recording.state === "finished") &&
@@ -396,6 +479,15 @@ export function WindowPicker({
                 onClick={handleStartRecording}
               >
                 {t("recordFrames")}
+              </button>
+            )}
+            {canMeasurePerspective(recording) && (
+              <button
+                type="button"
+                disabled={perspectiveMeasure.state === "measuring"}
+                onClick={handleMeasurePerspective}
+              >
+                {t("measurePerspective")}
               </button>
             )}
             <button

@@ -194,6 +194,47 @@ describe("ipc on the mock platform", () => {
     );
     expect(isCommandError(error) && error.code).toBe("not_implemented");
   });
+
+  it("fits and loads mock perspective per level and clientSize", async () => {
+    const windows = await ipc.listWindows();
+    expect(await ipc.loadPerspective("L2", windows[0].clientSize)).toBeNull();
+
+    await ipc.saveCalibration({
+      windowId: windows[0].id,
+      level: "L2",
+      crop: { origin: { x: 60, y: 80 }, size: { width: 760, height: 800 } },
+    });
+
+    const saved = await ipc.fitPerspective(
+      "recordings/mock-20261204-120000_L2",
+      "L2",
+    );
+    expect(saved).toEqual({
+      level: "L2",
+      clientSize: windows[0].clientSize,
+      cropSize: { width: 760, height: 800 },
+      perspective: expect.objectContaining({
+        tiltY: expect.any(Number),
+      }),
+      measuredAt: expect.any(String),
+      recordingFolder: "recordings/mock-20261204-120000_L2",
+      rmsAfterPx: expect.any(Number),
+      maxAfterPx: expect.any(Number),
+    });
+
+    const loaded = await ipc.loadPerspective("L2", windows[0].clientSize);
+    expect(loaded).toEqual(saved);
+    expect(await ipc.loadPerspective("L1", windows[0].clientSize)).toBeNull();
+    expect(
+      await ipc.loadPerspective("L2", { width: 800, height: 900 }),
+    ).toBeNull();
+
+    const badFolder = await ipc.fitPerspective("../escape", "L2").then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(isCommandError(badFolder) && badFolder.code).toBe("invalid");
+  });
 });
 
 describe("translate", () => {

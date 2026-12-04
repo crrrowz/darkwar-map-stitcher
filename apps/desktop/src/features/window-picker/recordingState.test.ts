@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Calibration, WindowInfo } from "../../lib/ipc";
 import {
   calibrationFitsWindow,
+  canMeasurePerspective,
   computeGameCardButtonStates,
 } from "./recordingState";
 
@@ -76,5 +77,32 @@ describe("recordingState", () => {
     expect(active.saveTestDisabled).toBe(true);
     expect(active.continueDisabled).toBe(true);
     expect(active.levelSwitchDisabled).toBe(true);
+  });
+
+  it("allows measuring perspective only after a recording finishes with frames", () => {
+    expect(canMeasurePerspective({ state: "idle" })).toBe(false);
+    expect(
+      canMeasurePerspective({
+        state: "recording",
+        frames: 10,
+        folder: "recordings/x",
+      }),
+    ).toBe(false);
+    expect(
+      canMeasurePerspective({
+        state: "finished",
+        frames: 1,
+        folder: "recordings/x",
+        reason: "stopped",
+      }),
+    ).toBe(false);
+    expect(
+      canMeasurePerspective({
+        state: "finished",
+        frames: 12,
+        folder: "recordings/x",
+        reason: "stopped",
+      }),
+    ).toBe(true);
   });
 });
