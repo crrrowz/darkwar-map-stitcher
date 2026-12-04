@@ -182,6 +182,24 @@ const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
     const level = typeof args?.level === "string" ? args.level : "";
     return mockCalibrations.get(calKey(title, level)) ?? null;
   },
+  stitch: (args) => {
+    const id = typeof args?.captureId === "string" ? args.captureId : "";
+    if (!id || id.includes("/") || id.includes("\\") || id.includes("..")) {
+      throw { code: "invalid", message: `mock: invalid captureId ${id}` };
+    }
+    return {
+      width: 6000,
+      height: 4000,
+      pyramidLevels: 14,
+    };
+  },
+  open_output: (args) => {
+    const id = typeof args?.captureId === "string" ? args.captureId : "";
+    if (!id || id.includes("/") || id.includes("\\") || id.includes("..")) {
+      throw { code: "invalid", message: `mock: invalid captureId ${id}` };
+    }
+    return undefined;
+  },
 };
 
 export const mockPlatform: Platform = {

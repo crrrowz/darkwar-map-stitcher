@@ -67,6 +67,12 @@ export interface CaptureSummary {
   tiles: number;
 }
 
+export interface StitchSummary {
+  width: number;
+  height: number;
+  pyramidLevels: number;
+}
+
 export interface TestFrameResult {
   path: string;
   width: number;
@@ -117,7 +123,8 @@ export const ipc = {
   startCapture: (input: StartCaptureInput) =>
     platform.invoke<CaptureSummary>("start_capture", { input }),
   stopCapture: () => platform.invoke<void>("stop_capture"),
-  stitch: (captureId: string) => platform.invoke<void>("stitch", { captureId }),
+  stitch: (captureId: string) =>
+    platform.invoke<StitchSummary>("stitch", { captureId }),
   openOutput: (captureId: string) =>
     platform.invoke<void>("open_output", { captureId }),
 };

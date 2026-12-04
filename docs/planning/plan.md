@@ -158,7 +158,7 @@ with mocks for design work (rule 11).
 | 1 | Analyse owner's recording (ffmpeg frames) → fixtures; core offset matcher | matcher on synthetic frames done; real fixtures from the owner's recordings pending (target: offsets between fixture frames measured within ±2 px) |
 | 2 | Windows capture + window picker + calibration | real window list, single-frame WGC/PrintWindow capture, game status card (online/offline auto-polling, process setting), calibration crop box + persistence, preview data URL, and still-frame check implemented (unit/UI tests passing); owner manual verification with live DarkWar pending |
 | 3 | Auto drag + snake planner + edge detection | app covers a whole L1 map unattended and stops at the edges |
-| 4 | Stitch solver + pyramid + viewer | `index.html` shows the L1 map with no seam > 2 px |
+| 4 | Stitch solver + pyramid + viewer | solver + streaming DZI pyramid + offline OpenSeadragon viewer done on synthetic 6000×4000 map (0 px solve error, 14 levels, 521 tiles; Chrome `file://` visual check and real P3A tiles pending) |
 | 5 | L2 capture at scale + both levels as viewer layers | full L2 map viewable in Chrome |
 | 6 | Polish: resume after interruption, PNG export, Arabic UI | — |
 

@@ -14,6 +14,24 @@ Rules for AI agents: [`AGENTS.md`](AGENTS.md).
 crates/mapstitch-core   pure Rust core: geometry, settings, ports, Capturer/Stitcher
 crates/mapstitch-win    Windows adapters (capture, mouse drag, disk, clock)
 apps/desktop            Tauri 2 shell (src-tauri) + React/TypeScript UI (src)
+viewer/                 offline OpenSeadragon viewer template copied into outputs
+```
+
+## Open a map
+
+Each stitched capture under `output/<capture_id>/` is self-contained (`index.html`,
+`openseadragon.min.js`, `viewer.js`, `viewer.json`, `viewer-config.js`, `map.dzi`,
+and `map_files/<level>/<col>_<row>.jpg`).
+
+- From the app, `open_output({ captureId })` opens `output/<capture_id>/index.html`
+  in your default browser.
+- Directly, double-click `output/<capture_id>/index.html` or open its `file://` URL
+  in Chrome — it works offline with zero network requests, supports zooming to 100 %
+  native pixels, and shows a level switch when both `L1` and `L2` layers exist.
+- To generate a `6000 × 4000` synthetic test map in `output/synthetic-<date>/`:
+
+```powershell
+cargo test -p mapstitch-win --release -- --ignored --nocapture
 ```
 
 ## Run

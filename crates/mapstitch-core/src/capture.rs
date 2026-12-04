@@ -72,6 +72,9 @@ mod tests {
         fn read_tile(&self, _: TileId) -> Result<Frame> {
             Err(Error::Port("fake".into()))
         }
+        fn write_pyramid_tile(&mut self, _: u32, _: u32, _: u32, _: &Frame) -> Result<()> {
+            Ok(())
+        }
         fn write_file(&mut self, _: &str, _: &[u8]) -> Result<()> {
             Ok(())
         }
