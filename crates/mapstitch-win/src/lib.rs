@@ -1,0 +1,118 @@
+//! Windows adapters for the `mapstitch-core` ports.
+//!
+//! Phase 0: stubs that return `Error::NotImplemented`, except [`SystemClock`].
+//! Real capture (Windows Graphics Capture) lands in phase 2, real input (SendInput)
+//! in phase 3. The process is per-monitor DPI aware through the Tauri app manifest
+//! (`apps/desktop/src-tauri/windows-app-manifest.xml`), so capture pixels and
+//! input coordinates match on scaled displays.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use mapstitch_core::{
+    Clock, Drag, Error, Frame, FrameSource, Pointer, Rect, Result, TileId, TileStore, WindowInfo,
+};
+
+/// Lists top-level windows the user can pick as the game window.
+pub fn list_windows() -> Result<Vec<WindowInfo>> {
+    Err(Error::NotImplemented("window list"))
+}
+
+/// Captures frames of one game window (HWND kept as text until phase 2).
+#[derive(Debug, Clone)]
+pub struct WinFrameSource {
+    pub window_id: String,
+}
+
+impl FrameSource for WinFrameSource {
+    fn grab(&mut self, _region: Rect) -> Result<Frame> {
+        Err(Error::NotImplemented("window capture"))
+    }
+}
+
+/// Drags the map with synthetic mouse input.
+#[derive(Debug, Clone)]
+pub struct WinPointer {
+    pub window_id: String,
+}
+
+impl Pointer for WinPointer {
+    fn drag(&mut self, _drag: &Drag) -> Result<()> {
+        Err(Error::NotImplemented("mouse drag"))
+    }
+}
+
+/// Writes one capture's tiles and pyramid under `root` (`output/<date>_<level>/`).
+#[derive(Debug, Clone)]
+pub struct DiskTileStore {
+    pub root: PathBuf,
+}
+
+impl TileStore for DiskTileStore {
+    fn write_tile(&mut self, _id: TileId, _frame: &Frame) -> Result<()> {
+        Err(Error::NotImplemented("tile store"))
+    }
+
+    fn read_tile(&self, _id: TileId) -> Result<Frame> {
+        Err(Error::NotImplemented("tile store"))
+    }
+
+    fn write_file(&mut self, _relative_path: &str, _bytes: &[u8]) -> Result<()> {
+        Err(Error::NotImplemented("tile store"))
+    }
+}
+
+/// Monotonic real clock.
+#[derive(Debug, Clone, Copy)]
+pub struct SystemClock {
+    start: Instant,
+}
+
+impl SystemClock {
+    pub fn new() -> Self {
+        Self {
+            start: Instant::now(),
+        }
+    }
+}
+
+impl Default for SystemClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Clock for SystemClock {
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn sleep_ms(&self, ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_clock_moves_forward() {
+        let clock = SystemClock::new();
+        let a = clock.now_ms();
+        clock.sleep_ms(5);
+        assert!(clock.now_ms() >= a + 5);
+    }
+
+    #[test]
+    fn stubs_report_not_implemented() {
+        assert_eq!(list_windows(), Err(Error::NotImplemented("window list")));
+        let mut frames = WinFrameSource {
+            window_id: "0".into(),
+        };
+        assert!(matches!(
+            frames.grab(Rect::new(0, 0, 10, 10)),
+            Err(Error::NotImplemented(_))
+        ));
+    }
+}

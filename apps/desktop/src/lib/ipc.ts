@@ -1,0 +1,113 @@
+/**
+ * The one command list. Screens reach the backend only through `ipc` and the
+ * `on*` event helpers. Shapes mirror the Rust types in `mapstitch-core` and
+ * `apps/desktop/src-tauri/src/commands.rs` (hand-written for now; generating them
+ * needs a new dependency such as ts-rs — owner decision pending).
+ */
+import { platform } from "../platform";
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface Size {
+  width: number;
+  height: number;
+}
+
+export interface Rect {
+  origin: Point;
+  size: Size;
+}
+
+export type ZoomLevel = "L1" | "L2";
+
+export interface WindowInfo {
+  /** Opaque handle as text (an HWND on Windows). */
+  id: string;
+  title: string;
+  processName: string;
+  /** Client area in physical pixels. */
+  clientSize: Size;
+}
+
+export interface CalibrationInput {
+  windowId: string;
+  level: ZoomLevel;
+  /** Clean map area in window client pixels. */
+  crop: Rect;
+}
+
+export interface CaptureSettings {
+  crop: Rect;
+  level: ZoomLevel;
+  /** Share of the crop neighbouring tiles overlap, 0.10–0.90. */
+  overlap: number;
+}
+
+export interface StartCaptureInput {
+  windowId: string;
+  settings: CaptureSettings;
+}
+
+export interface CaptureSummary {
+  captureId: string;
+  rows: number;
+  tiles: number;
+}
+
+/** Error every command rejects with. `code` is translated by the UI. */
+export interface CommandError {
+  code: "not_implemented" | "invalid" | "port" | string;
+  message: string;
+}
+
+export function isCommandError(e: unknown): e is CommandError {
+  return (
+    typeof e === "object" &&
+    e !== null &&
+    typeof (e as CommandError).code === "string"
+  );
+}
+
+export const ipc = {
+  listWindows: () => platform.invoke<WindowInfo[]>("list_windows"),
+  saveCalibration: (input: CalibrationInput) =>
+    platform.invoke<void>("save_calibration", { input }),
+  startCapture: (input: StartCaptureInput) =>
+    platform.invoke<CaptureSummary>("start_capture", { input }),
+  stopCapture: () => platform.invoke<void>("stop_capture"),
+  stitch: (captureId: string) => platform.invoke<void>("stitch", { captureId }),
+  openOutput: (captureId: string) =>
+    platform.invoke<void>("open_output", { captureId }),
+};
+
+// Events (payloads carry `kind` = the event name, as the core serializes them).
+export interface CaptureProgress {
+  kind: "capture-progress";
+  rowsDone: number;
+  tilesDone: number;
+}
+
+export interface CaptureFinished {
+  kind: "capture-finished";
+  captureId: string;
+  tiles: number;
+}
+
+export interface StitchProgress {
+  kind: "stitch-progress";
+  done: number;
+  total: number;
+}
+
+export const onCaptureProgress = (h: (p: CaptureProgress) => void) =>
+  platform.listen("capture-progress", h);
+export const onCaptureFinished = (h: (p: CaptureFinished) => void) =>
+  platform.listen("capture-finished", h);
+export const onStitchProgress = (h: (p: StitchProgress) => void) =>
+  platform.listen("stitch-progress", h);
+
+/** True when commands reach the real backend (false on mock data). */
+export const backendAvailable = () => platform.isAvailable();

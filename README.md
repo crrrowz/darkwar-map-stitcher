@@ -1,0 +1,42 @@
+# Map Stitcher
+
+A Windows desktop app that pans the world map of *Dark War Survival* (PC client)
+automatically, captures it, and stitches it into a deep-zoom map you open in
+Chrome. Viewing aid only: it reads pixels from the game window and drags the map
+— nothing else (see `docs/planning/decisions.md`, D3).
+
+Status: phase 0 (scaffold). Plan: [`docs/planning/plan.md`](docs/planning/plan.md).
+Rules for AI agents: [`AGENTS.md`](AGENTS.md).
+
+## Layout
+
+```
+crates/mapstitch-core   pure Rust core: geometry, settings, ports, Capturer/Stitcher
+crates/mapstitch-win    Windows adapters (capture, mouse drag, disk, clock)
+apps/desktop            Tauri 2 shell (src-tauri) + React/TypeScript UI (src)
+```
+
+## Run
+
+Needs Rust (stable), Node 20+ and pnpm (`npx pnpm@latest` works too).
+
+```powershell
+cd apps/desktop
+pnpm install
+pnpm dev:web      # UI only, in the browser, on mock data: http://localhost:1420
+pnpm tauri dev    # the desktop app (compiles Rust)
+```
+
+## Checks
+
+```powershell
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cd apps/desktop; pnpm lint; pnpm test; pnpm build
+```
+
+Guard tests keep the boundaries: `crates/mapstitch-core/tests/purity_guard.rs`
+(core has no OS / file / network / clock access) and `apps/desktop/src/guards.test.ts`
+(`@tauri-apps` only in `src/platform/`, backend calls only through `src/lib/ipc.ts`,
+RTL-safe layout, English/Arabic strings in sync, per-monitor DPI manifest).

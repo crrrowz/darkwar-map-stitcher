@@ -1,0 +1,45 @@
+# Decisions
+
+Owner decisions, newest last. Format: id — date — decision — why. A decision is
+changed only by a new entry that names the one it replaces.
+
+- **D1 — 2026-12-04 — Native Android app in Kotlin.** *Replaced by D12.*
+- **D2 — 2026-12-04 — Pure core with no platform imports.** Originally a Kotlin
+  `:core`; under D12 it is the Rust crate `mapstitch-core`. Guarded by a test.
+- **D3 — 2026-12-04 — Viewing aid only.** No game-memory reads, no network
+  interception, no game modification, no actions except panning the map.
+- **D4 — 2026-12-04 — Auto mode is the product (owner).** The app pans the map
+  itself row by row (snake path) until the area is covered, then stitches. Owner
+  accepts the ToS risk of automated panning.
+- **D5 — 2026-12-04 — No OpenCV at first.** Pure-Rust matching; revisit only if
+  phase 1 measures it as too slow.
+- **D6 — 2026-12-04 — Work through Android Studio's MCP server.** *Replaced by
+  D12* (no Android app, Studio closed, MCP config removed).
+- **D7 — 2026-12-04 — Owner's screen recording drives the panning design.** Frames
+  are extracted with ffmpeg to measure fling, settle time, step size and edges.
+- **D8 — 2026-12-04 — Capture two zoom levels: L1 (world) and L2 (loot, main
+  target).** L3 (player names, animal levels) is skipped: its labels make the
+  stitched map messy. Each level is a separate capture at a fixed zoom.
+- **D9 — 2026-12-04 — Output = deep-zoom tile pyramid + offline HTML viewer
+  (proposed).** Opens in Chrome, stays sharp when zoomed in, L1/L2 as layers; a
+  single big PNG export is optional. Viewer library (OpenSeadragon, bundled
+  offline) needs the owner's OK.
+- **D10 — 2026-12-04 — Row ends and map ends come from measured offsets** (a drag
+  that moves the map ≈0 means a border), never from a hard-coded map size.
+- **D11 — 2026-12-04 — Windows first (owner).** The game runs on Windows; capture
+  and measuring happen there.
+- **D12 — 2026-12-04 — Windows desktop app in Rust + Tauri 2 + React/TS; Android
+  dropped (owner).** Replaces D1 and D6. Follows the owner's one-core-many-shells
+  rule: pure Rust core, Windows adapters crate, thin Tauri shell.
+- **D13 — 2026-12-04 — Use the game's own coordinate label `#731 (x,y)` as a
+  second position source.** Read by digit OCR of the bottom label; it verifies
+  image-measured offsets, places tiles absolutely and gives the state size in
+  game units. The app reads the `DarkWar` window's client size and derives crop
+  and step sizes from it.
+- **D13 — 2026-12-04 — Tooling that comes with the D12 stack (proposed, phase 0).**
+  Besides the crates/packages D12 names, the scaffold uses their standard companions:
+  `tauri-build` (Rust build script), `@tauri-apps/cli`, `@vitejs/plugin-react`,
+  `typescript-eslint` + `@eslint/js`, `@types/react`, `@types/react-dom`, `@types/node`.
+  TypeScript is pinned to 6.0 because `typescript-eslint` does not support 7 yet. DTO
+  types are hand-written in `src/lib/ipc.ts` for now; generating them (ts-rs/specta)
+  needs a new owner decision. Owner to confirm.

@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["crates/mapstitch-core", "crates/mapstitch-win", "apps/desktop/src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+mapstitch-core = { path = "crates/mapstitch-core" }
+mapstitch-win = { path = "crates/mapstitch-win" }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tauri = { version = "2.13", features = [] }
+tauri-build = { version = "2", features = [] }

@@ -1,0 +1,23 @@
+//! Pure core of Map Stitcher.
+//!
+//! Talks to the outside world only through the ports in [`ports`]. Adapters live in
+//! `mapstitch-win`; the Tauri shell builds [`Capturer`] / [`Stitcher`] with them.
+#![forbid(unsafe_code)]
+
+pub mod capture;
+pub mod error;
+pub mod frame;
+pub mod geometry;
+pub mod ports;
+pub mod settings;
+pub mod stitch;
+pub mod window;
+
+pub use capture::{CaptureSummary, Capturer, Ports};
+pub use error::{Error, Result};
+pub use frame::Frame;
+pub use geometry::{Offset, Point, Rect, Size};
+pub use ports::{Clock, CoreEvent, Drag, EventSink, FrameSource, Pointer, TileId, TileStore};
+pub use settings::{CaptureSettings, ZoomLevel};
+pub use stitch::{StitchSummary, Stitcher};
+pub use window::WindowInfo;

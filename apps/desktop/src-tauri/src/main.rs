@@ -1,0 +1,19 @@
+// No console window in release builds on Windows.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod commands;
+mod events;
+
+fn main() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            commands::list_windows,
+            commands::save_calibration,
+            commands::start_capture,
+            commands::stop_capture,
+            commands::stitch,
+            commands::open_output,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Map Stitcher");
+}

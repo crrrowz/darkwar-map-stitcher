@@ -1,0 +1,12 @@
+[package]
+name = "mapstitch-win"
+description = "Windows adapters for Map Stitcher: window list, capture, mouse drag, tile store on disk, system clock."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The `windows` crate (Graphics Capture, SendInput, EnumWindows) arrives in phases 2–3,
+# after the owner's OK and a line in docs/planning/decisions.md.
+[dependencies]
+mapstitch-core.workspace = true
