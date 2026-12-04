@@ -123,12 +123,27 @@ Work only inside that worktree. Run `pnpm install` in apps/desktop of the worktr
             saved size and the wait in ms (EN + AR strings).
             Targets: vitest for the mock path; manual check below.
 
- P2A-REV-4  When the game restarts its HWND changes and Save test frame shows
-            "invalid input: window 0x... no longer exists" (seen by the owner). Fix: on that error,
-            refresh the window list once and re-select the window with the same title + process
-            name; if found, retry the action; if not, show a translated "game window closed —
-            open the game and press Refresh" message. Targets: vitest with the mock (first call
-            fails with a stale id, list returns a new id for "DarkWar" -> retry succeeds); EN + AR.
+ P2B-GAME   Owner decision (2026-12-04): the app is for one game, so the picker becomes a game
+            status card instead of a list of every window.
+            - A setting "game process name", default `DarkWar.exe`, stored with the calibration file
+              (same config_dir, same JSON), editable in a small Settings panel (gear button in the
+              top bar). Matching is case-insensitive on the exe file name.
+            - Command find_game({ processName }) -> the game's WindowInfo or null (pure filter in
+              mapstitch-win, unit tested: picks only that process; several windows of it -> the
+              largest visible one).
+            - The screen shows one card: "Game: online — DarkWar 900 × 979" with Save test frame and
+              Continue to calibration, or "Game: offline — open Dark War Survival" with both buttons
+              disabled. While offline (or after an error) it polls find_game every 2 s and goes
+              online by itself; while online it re-checks every 3 s and switches to offline when the
+              window closes. No Refresh button needed (keep one small "Check now" link).
+            - A "Show all windows" link in Settings keeps the old list for debugging only.
+            - Covers P2A-REV-4: after a game restart the HWND changes; the app always acts on the
+              window find_game returned last, so the "window 0x... no longer exists" error the owner
+              saw cannot appear; if it does, go offline and poll.
+            Targets: vitest with fake timers and the mock: offline -> online within 2 s after the
+            mock game appears; online -> offline within 3 s after it disappears; buttons disabled
+            while offline; setting saved and used; EN + AR strings; guards pass. Manual: start the app
+            with the game closed (offline), open the game (online by itself), close it (offline).
 
  P2B-DOCS   plan.md phase 2 row (done / pending), decisions.md D15 if a dependency was added,
             README only if run steps changed.
@@ -138,7 +153,8 @@ Out of scope: dragging the map, snake planner, matcher changes, stitching, relea
 ## 3. Manual check to give the owner (write it in Iraqi Arabic in the hand-off)
 1. Open Dark War Survival on the world map (L2 zoom).
 2. From the worktree: pnpm tauri dev (only after the owner's build OK).
-3. Pick the game window -> Continue to calibration -> draw a box over the clean map only (no legend,
+3. Check the game card says online (close and reopen the game once: offline, then online by
+   itself) -> Continue to calibration -> draw a box over the clean map only (no legend,
    minimap, coordinate bar or buttons) -> level L2 -> Save.
 4. Back -> Save test frame while the map is still: the BMP is the cropped area, size = the box.
 5. Close and reopen the app: the saved box appears again for L2.
