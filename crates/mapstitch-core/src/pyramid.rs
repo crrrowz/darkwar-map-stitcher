@@ -344,23 +344,45 @@ fn compose_output_tile(
     for px in pixels.as_chunks_mut::<4>().0 {
         px[3] = 255;
     }
+    let mut best_d2 = vec![u64::MAX; ow * oh];
 
     for &(id, src_rect) in placed {
         let Some(ov) = out_rect.intersect(src_rect) else {
             continue;
         };
         let src_frame = cache.get(id, store)?;
-        let copy_bytes = ov.size.width as usize * Frame::BYTES_PER_PIXEL;
-        let dst_x_off = (ov.left() - out_rect.left()) as usize * Frame::BYTES_PER_PIXEL;
-        let src_x_off = (ov.left() - src_rect.left()) as usize * Frame::BYTES_PER_PIXEL;
+        // Doubled coordinates avoid floating-point math for odd-sized tiles.
+        let cx2 = 2 * src_rect.left() as i64 + src_rect.size.width as i64;
+        let cy2 = 2 * src_rect.top() as i64 + src_rect.size.height as i64;
+        let dst_x0 = (ov.left() - out_rect.left()) as usize;
+        let src_x0 = (ov.left() - src_rect.left()) as usize;
 
         for ry in 0..ov.size.height as i32 {
-            let src_y = (ov.top() - src_rect.top() + ry) as u32;
-            let dst_y = (ov.top() - out_rect.top() + ry) as usize;
+            let gy = ov.top() + ry;
+            let dy = (2 * gy as i64 + 1) - cy2;
+            let dy2 = (dy * dy) as u64;
+            let src_y = (gy - src_rect.top()) as u32;
+            let dst_y = (gy - out_rect.top()) as usize;
             let src_row = src_frame.row(src_y).expect("src_y within crop");
-            let dst_start = dst_y * stride + dst_x_off;
-            pixels[dst_start..dst_start + copy_bytes]
-                .copy_from_slice(&src_row[src_x_off..src_x_off + copy_bytes]);
+            let row_idx = dst_y * ow;
+
+            for rx in 0..ov.size.width as i32 {
+                let src_px_off = (src_x0 + rx as usize) * Frame::BYTES_PER_PIXEL;
+                let src_px = &src_row[src_px_off..src_px_off + Frame::BYTES_PER_PIXEL];
+                if src_px[3] == 0 {
+                    continue;
+                }
+                let gx = ov.left() + rx;
+                let dx = (2 * gx as i64 + 1) - cx2;
+                let d2 = dy2 + (dx * dx) as u64;
+                let idx = row_idx + dst_x0 + rx as usize;
+                // `<=` breaks exact center ties in favor of the newer tile.
+                if d2 <= best_d2[idx] {
+                    best_d2[idx] = d2;
+                    let dst_px_off = idx * Frame::BYTES_PER_PIXEL;
+                    pixels[dst_px_off..dst_px_off + Frame::BYTES_PER_PIXEL].copy_from_slice(src_px);
+                }
+            }
         }
     }
 
