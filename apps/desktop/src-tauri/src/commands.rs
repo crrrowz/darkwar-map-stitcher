@@ -5,13 +5,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mapstitch_core::{
-    AppConfig, Calibration, CaptureSettings, CaptureSummary, Capturer, Error, FrameSource,
-    RecordOptions, Rect, Size, StillOptions, StitchSummary, Stitcher, WindowInfo, ZoomLevel,
-    encode_bmp, encode_preview, record_frames, wait_for_still,
+    AppConfig, Calibration, CaptureSettings, CaptureSummary, Capturer, CoreEvent,
+    DEFAULT_SURVEY_OVERLAP, Error, EventSink, Frame, FrameSource, GridEstimate,
+    MAX_LIVE_PREVIEW_WIDTH, RecordOptions, Rect, Size, StillOptions, StitchSummary, Stitcher,
+    SurveyAxis, SurveyInvalidReason, SurveyPassOptions, SurveyRecord, SurveyStopReason, WindowInfo,
+    ZoomLevel, decode_bmp, encode_bmp, encode_preview, encode_preview_max_width, record_frames,
+    run_survey_pass, validate_survey_for_window, wait_for_still,
 };
 use mapstitch_win::{
-    DiskTileStore, SystemClock, ViewerConfig, ViewerLayer, WinFrameSource, decode_manifest_json,
-    install_viewer, open_in_browser, validate_capture_id,
+    DiskTileStore, SafetyStopReason, SystemClock, ViewerConfig, ViewerLayer, WinFrameSource,
+    WinPointer, WinSafetyMonitor, decode_manifest_json, focus_window_once, install_viewer,
+    open_in_browser, validate_capture_id,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -364,6 +368,410 @@ pub fn stop_recording(state: State<'_, RecorderState>) -> CmdResult<()> {
         .lock()
         .map_err(|_| Error::Port("recorder state lock poisoned".into()))?;
     if let Some(flag) = guard.as_ref() {
+        flag.store(true, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct SurveyManager {
+    preview_stop: Option<Arc<AtomicBool>>,
+    preview_join: Option<std::thread::JoinHandle<()>>,
+    survey_stop: Option<Arc<AtomicBool>>,
+    survey_join: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Holds the active survey preview stream and survey pass worker.
+#[derive(Default)]
+pub struct SurveyState(Arc<Mutex<SurveyManager>>);
+
+fn reap_finished_survey(mgr: &mut SurveyManager) {
+    if mgr
+        .survey_join
+        .as_ref()
+        .is_some_and(std::thread::JoinHandle::is_finished)
+    {
+        if let Some(join) = mgr.survey_join.take() {
+            let _ = join.join();
+        }
+        mgr.survey_stop = None;
+    }
+    if mgr
+        .preview_join
+        .as_ref()
+        .is_some_and(std::thread::JoinHandle::is_finished)
+    {
+        if let Some(join) = mgr.preview_join.take() {
+            let _ = join.join();
+        }
+        mgr.preview_stop = None;
+    }
+}
+
+fn stop_preview_and_wait(state: &Arc<Mutex<SurveyManager>>) -> mapstitch_core::Result<()> {
+    let join = {
+        let mut mgr = state
+            .lock()
+            .map_err(|_| Error::Port("survey state lock poisoned".into()))?;
+        reap_finished_survey(&mut mgr);
+        if let Some(flag) = mgr.preview_stop.take() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        mgr.preview_join.take()
+    };
+    if let Some(handle) = join {
+        let _ = handle.join();
+    }
+    Ok(())
+}
+
+fn survey_json_path(
+    app: &AppHandle,
+    level: ZoomLevel,
+) -> mapstitch_core::Result<std::path::PathBuf> {
+    Ok(paths::config_dir(app)?.join(format!("survey_{}.json", level_tag(level))))
+}
+
+fn survey_ref_filename(level: ZoomLevel) -> String {
+    format!("survey_{}_ref.bmp", level_tag(level))
+}
+
+fn load_survey_record(
+    app: &AppHandle,
+    level: ZoomLevel,
+) -> mapstitch_core::Result<Option<SurveyRecord>> {
+    let path = survey_json_path(app, level)?;
+    match std::fs::read_to_string(&path) {
+        Ok(raw) => serde_json::from_str(&raw)
+            .map(Some)
+            .map_err(|e| Error::Port(format!("parse survey record failed: {e}"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::Port(format!("read survey record failed: {e}"))),
+    }
+}
+
+fn save_survey_record(app: &AppHandle, record: &SurveyRecord) -> mapstitch_core::Result<()> {
+    let dir = paths::config_dir(app)?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| Error::Port(format!("create config directory failed: {e}")))?;
+    let path = dir.join(format!("survey_{}.json", level_tag(record.level)));
+    let json = serde_json::to_string_pretty(record)
+        .map_err(|e| Error::Port(format!("serialize survey record failed: {e}")))?;
+    std::fs::write(&path, json)
+        .map_err(|e| Error::Port(format!("write survey record failed: {e}")))?;
+    Ok(())
+}
+
+fn load_reference_frame(app: &AppHandle, record: &SurveyRecord) -> Option<Frame> {
+    let name = record.reference_frame_file.as_ref()?;
+    let path = paths::config_dir(app).ok()?.join(name);
+    let bytes = std::fs::read(path).ok()?;
+    decode_bmp(&bytes).ok()
+}
+
+fn save_reference_frame(
+    app: &AppHandle,
+    level: ZoomLevel,
+    frame: &Frame,
+) -> mapstitch_core::Result<String> {
+    let dir = paths::config_dir(app)?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| Error::Port(format!("create config directory failed: {e}")))?;
+    let name = survey_ref_filename(level);
+    let path = dir.join(&name);
+    let bmp = encode_bmp(frame);
+    std::fs::write(&path, bmp)
+        .map_err(|e| Error::Port(format!("write reference BMP failed: {e}")))?;
+    Ok(name)
+}
+
+fn map_safety_reason(reason: SafetyStopReason) -> SurveyStopReason {
+    match reason {
+        SafetyStopReason::UserRequested => SurveyStopReason::Stopped,
+        SafetyStopReason::Hotkey => SurveyStopReason::Hotkey,
+        SafetyStopReason::FocusLost => SurveyStopReason::FocusLost,
+        SafetyStopReason::CursorMoved => SurveyStopReason::CursorMoved,
+        SafetyStopReason::WindowClosed => SurveyStopReason::WindowClosed,
+        SafetyStopReason::Error => SurveyStopReason::Error,
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurveyStatusDto {
+    pub survey: SurveyRecord,
+    pub valid: bool,
+    pub invalid_reason: Option<SurveyInvalidReason>,
+    pub grid: Option<GridEstimate>,
+}
+
+#[tauri::command]
+pub fn get_survey(
+    app: AppHandle,
+    window_title: String,
+    level: ZoomLevel,
+    client_size: Option<Size>,
+    crop: Option<Rect>,
+) -> CmdResult<Option<SurveyStatusDto>> {
+    let Some(survey) = load_survey_record(&app, level)? else {
+        return Ok(None);
+    };
+    if survey.window_title != window_title {
+        return Ok(None);
+    }
+    let eff_size = client_size.unwrap_or(survey.client_size);
+    let eff_crop = crop.unwrap_or(survey.crop);
+    let eval = validate_survey_for_window(&survey, eff_size, eff_crop, DEFAULT_SURVEY_OVERLAP)?;
+    Ok(Some(SurveyStatusDto {
+        survey,
+        valid: eval.valid,
+        invalid_reason: eval.invalid_reason,
+        grid: eval.grid,
+    }))
+}
+
+#[tauri::command]
+pub fn start_survey_preview(
+    app: AppHandle,
+    state: State<'_, SurveyState>,
+    window_id: String,
+    level: ZoomLevel,
+) -> CmdResult<()> {
+    stop_preview_and_wait(&state.0)?;
+    {
+        let mut mgr = state
+            .0
+            .lock()
+            .map_err(|_| Error::Port("survey state lock poisoned".into()))?;
+        reap_finished_survey(&mut mgr);
+        if mgr.survey_stop.is_some() {
+            return Err(Error::Invalid("survey pass is already running".into()).into());
+        }
+    }
+
+    let source = WinFrameSource::new(window_id.clone());
+    let client_size = source.client_size()?;
+    let window_title = mapstitch_win::window_title(&window_id)?;
+    let config = load_app_config(&app)?;
+    let cal = config
+        .calibration_for_test_frame(&window_title, level, client_size)
+        .ok_or_else(|| {
+            Error::Invalid(format!(
+                "no fitting {} calibration for window '{}'",
+                level_tag(level),
+                window_title
+            ))
+        })?;
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop_flag);
+    let handle = std::thread::Builder::new()
+        .name("survey-preview".into())
+        .spawn(move || {
+            let mut frames = WinFrameSource::new(window_id);
+            let sink = TauriEventSink(app);
+            while !thread_stop.load(Ordering::Acquire) {
+                match frames.grab(cal.crop) {
+                    Ok(frame) => {
+                        if let Ok(preview) =
+                            encode_preview_max_width(&frame, MAX_LIVE_PREVIEW_WIDTH)
+                        {
+                            sink.emit(CoreEvent::SurveyPreview {
+                                data_url: preview.data_url,
+                                width: preview.width,
+                                height: preview.height,
+                            });
+                        }
+                    }
+                    Err(_) => break,
+                }
+                for _ in 0..4 {
+                    if thread_stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        })
+        .map_err(|e| Error::Port(format!("spawn preview thread failed: {e}")))?;
+
+    let mut mgr = state
+        .0
+        .lock()
+        .map_err(|_| Error::Port("survey state lock poisoned".into()))?;
+    mgr.preview_stop = Some(stop_flag);
+    mgr.preview_join = Some(handle);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn stop_survey_preview(state: State<'_, SurveyState>) -> CmdResult<()> {
+    stop_preview_and_wait(&state.0)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn start_survey(
+    app: AppHandle,
+    state: State<'_, SurveyState>,
+    window_id: String,
+    level: ZoomLevel,
+    axis: SurveyAxis,
+) -> CmdResult<()> {
+    stop_preview_and_wait(&state.0)?;
+    {
+        let mut mgr = state
+            .0
+            .lock()
+            .map_err(|_| Error::Port("survey state lock poisoned".into()))?;
+        reap_finished_survey(&mut mgr);
+        if mgr.survey_stop.is_some() {
+            return Err(Error::Invalid("survey pass is already running".into()).into());
+        }
+    }
+
+    let source = WinFrameSource::new(window_id.clone());
+    let client_size = source.client_size()?;
+    let window_title = mapstitch_win::window_title(&window_id)?;
+    let config = load_app_config(&app)?;
+    let cal = config
+        .calibration_for_test_frame(&window_title, level, client_size)
+        .ok_or_else(|| {
+            Error::Invalid(format!(
+                "no fitting {} calibration for window '{}'",
+                level_tag(level),
+                window_title
+            ))
+        })?;
+
+    let existing = load_survey_record(&app, level)?
+        .filter(|s| s.window_title == window_title && s.client_size == client_size);
+    let ref_frame = existing
+        .as_ref()
+        .and_then(|rec| load_reference_frame(&app, rec));
+
+    // Bring the game window to the foreground once before starting focus monitoring (D3 allowed).
+    focus_window_once(&window_id)?;
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let safety = WinSafetyMonitor::start(&window_id, Arc::clone(&stop_flag))?;
+
+    let thread_stop = Arc::clone(&stop_flag);
+    let state_arc = Arc::clone(&state.0);
+    let handle = std::thread::Builder::new()
+        .name("survey-runner".into())
+        .spawn(move || {
+            let mut frames = WinFrameSource::new(window_id.clone());
+            let safety_hook: Arc<dyn mapstitch_win::DragSafetyHook> = safety.clone();
+            let mut pointer = WinPointer::with_crop(window_id, cal.crop).with_safety(safety_hook);
+            let clock = SystemClock::new();
+            let sink = TauriEventSink(app.clone());
+            let opts = SurveyPassOptions::new(cal.crop, axis);
+            let stop_check = || safety.check_reason().map(map_safety_reason);
+
+            let res = run_survey_pass(
+                &mut frames,
+                &mut pointer,
+                &clock,
+                &sink,
+                &stop_check,
+                ref_frame.as_ref(),
+                &opts,
+            );
+            drop(safety);
+
+            match res {
+                Ok(pass) => {
+                    if pass.has_measurement
+                        || (pass.reference_frame.is_some()
+                            && pass.reason != SurveyStopReason::ZoomChanged)
+                    {
+                        let mut record = existing.unwrap_or(SurveyRecord {
+                            window_title,
+                            level,
+                            client_size,
+                            crop: cal.crop,
+                            width_px: None,
+                            height_px: None,
+                            strokes: 0,
+                            width_strokes: 0,
+                            height_strokes: 0,
+                            width_duration_ms: 0,
+                            height_duration_ms: 0,
+                            width_partial: false,
+                            height_partial: false,
+                            reference_frame_file: None,
+                            date: mapstitch_win::local_timestamp_compact(),
+                        });
+                        record.crop = cal.crop;
+                        record.date = mapstitch_win::local_timestamp_compact();
+
+                        if let Some(rf) = pass.reference_frame.as_ref()
+                            && record.reference_frame_file.is_none()
+                            && let Ok(name) = save_reference_frame(&app, level, rf)
+                        {
+                            record.reference_frame_file = Some(name);
+                        }
+
+                        if pass.has_measurement {
+                            match axis {
+                                SurveyAxis::Width => {
+                                    record.width_px = Some(pass.total_px);
+                                    record.width_strokes = pass.strokes;
+                                    record.width_duration_ms = pass.duration_ms;
+                                    record.width_partial = pass.partial;
+                                }
+                                SurveyAxis::Height => {
+                                    record.height_px = Some(pass.total_px);
+                                    record.height_strokes = pass.strokes;
+                                    record.height_duration_ms = pass.duration_ms;
+                                    record.height_partial = pass.partial;
+                                }
+                            }
+                            record.strokes =
+                                record.width_strokes.saturating_add(record.height_strokes);
+                        }
+
+                        if let Err(e) = save_survey_record(&app, &record) {
+                            eprintln!("failed to save survey record: {e}");
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("survey pass failed: {e}");
+                    sink.emit(CoreEvent::SurveyFinished {
+                        axis,
+                        reason: SurveyStopReason::Error,
+                        partial: true,
+                        total_px: 0,
+                        strokes: 0,
+                        scale_status: None,
+                    });
+                }
+            }
+
+            if let Ok(mut mgr) = state_arc.lock() {
+                mgr.survey_stop = None;
+            }
+        })
+        .map_err(|e| Error::Port(format!("spawn survey thread failed: {e}")))?;
+
+    let mut mgr = state
+        .0
+        .lock()
+        .map_err(|_| Error::Port("survey state lock poisoned".into()))?;
+    mgr.survey_stop = Some(thread_stop);
+    mgr.survey_join = Some(handle);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn stop_survey(state: State<'_, SurveyState>) -> CmdResult<()> {
+    let guard = state
+        .0
+        .lock()
+        .map_err(|_| Error::Port("survey state lock poisoned".into()))?;
+    if let Some(flag) = guard.survey_stop.as_ref() {
         flag.store(true, Ordering::SeqCst);
     }
     Ok(())

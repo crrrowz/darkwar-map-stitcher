@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::Result;
 use crate::frame::Frame;
 use crate::geometry::{Point, Rect};
+use crate::scale::ScaleStatus;
+use crate::survey::{SurveyAxis, SurveyPhase, SurveyStopReason};
 
 /// Grabs the current picture of the game window.
 pub trait FrameSource {
@@ -90,6 +92,27 @@ pub enum CoreEvent {
         folder: String,
         reason: RecordingStopReason,
     },
+    SurveyPreview {
+        data_url: String,
+        width: u32,
+        height: u32,
+    },
+    SurveyProgress {
+        axis: SurveyAxis,
+        phase: SurveyPhase,
+        strokes: u32,
+        last_step_px: i32,
+        total_px: u32,
+        confident: bool,
+    },
+    SurveyFinished {
+        axis: SurveyAxis,
+        reason: SurveyStopReason,
+        partial: bool,
+        total_px: u32,
+        strokes: u32,
+        scale_status: Option<ScaleStatus>,
+    },
 }
 
 impl CoreEvent {
@@ -101,6 +124,9 @@ impl CoreEvent {
             CoreEvent::StitchProgress { .. } => "stitch-progress",
             CoreEvent::RecordingProgress { .. } => "recording-progress",
             CoreEvent::RecordingFinished { .. } => "recording-finished",
+            CoreEvent::SurveyPreview { .. } => "survey-preview",
+            CoreEvent::SurveyProgress { .. } => "survey-progress",
+            CoreEvent::SurveyFinished { .. } => "survey-finished",
         }
     }
 }

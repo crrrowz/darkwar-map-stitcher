@@ -23,6 +23,7 @@ pub mod settings;
 pub mod solver;
 pub mod still;
 pub mod stitch;
+pub mod survey;
 pub mod survey_plan;
 pub mod tracker;
 pub mod window;
@@ -45,7 +46,7 @@ pub use matching::{
 pub use ports::{
     Clock, CoreEvent, Drag, EventSink, FrameSource, Pointer, RecordingStopReason, TileId, TileStore,
 };
-pub use preview::{PreviewImage, encode_preview};
+pub use preview::{MAX_LIVE_PREVIEW_WIDTH, PreviewImage, encode_preview, encode_preview_max_width};
 pub use pyramid::{
     MAX_CACHED_SOURCE_TILES, PYRAMID_TILE_SIZE, PyramidReport, dzi_level_count, write_pyramid,
 };
@@ -58,6 +59,11 @@ pub use settings::{CaptureSettings, ZoomLevel};
 pub use solver::{LinkResidual, SolveResult, solve_positions};
 pub use still::{StillFrame, StillOptions, frame_difference, wait_for_still};
 pub use stitch::{StitchReport, StitchSummary, Stitcher};
+pub use survey::{
+    DEFAULT_EDGE_TOLERANCE_PX, DEFAULT_PREVIEW_INTERVAL_MS, DEFAULT_SURVEY_HOLD_MS,
+    DEFAULT_SURVEY_MAX_STROKES, DEFAULT_SURVEY_MOVE_MS, DEFAULT_SURVEY_STROKE_FRACTION, SurveyAxis,
+    SurveyPassOptions, SurveyPassResult, SurveyPhase, SurveyStopReason, run_survey_pass,
+};
 pub use survey_plan::{
     DEFAULT_ESTIMATE_STROKE_MS, DEFAULT_SURVEY_OVERLAP, GridEstimate, SurveyEvaluation,
     SurveyInvalidReason, SurveyRecord, calibration_invalidates_survey, estimate_grid,
