@@ -1,6 +1,6 @@
 # Prompt — P3B: full capture run from the survey + keyframes + coverage map + stitch
 
-Status: **send after P3A and P1C are merged and the owner has a good L1 survey** (keyframes are
+Status: **ready to send after fix/survey-rectify is merged** (D22: Run does the survey itself) (keyframes are
 rectified with the P1C perspective before they are stored and stitched). Written: 2026-12-04.
 Phase 3b of `docs/planning/plan.md` (done when: the owner presses Run once and gets a complete
 stitched L1 map that opens in Chrome with no seam > 2 px). Heavy builds: yes. New dependencies:
@@ -13,7 +13,20 @@ starting from the survey's top-left corner; from the stream it keeps **one keyfr
 (every ~65 % of the crop, taken from a still moment between strokes), never several frames of the
 same spot; the owner can press Stop at any time; the plan from the survey says where the map ends.
 
+Owner decision D22 (read it first; it changes this card): **one Run button does everything.**
+Run moves to the start corner, measures width and height itself (edge = the picture stops changing
+after a stroke), then captures row by row and stitches. The perspective is fitted automatically
+from Run's own frames. Record frames, Measure perspective and the separate Measure width / height
+buttons go into an "Advanced" fold; the main screen shows only window status, calibration, Run,
+Stop (F9), live preview, progress and the result. A new user must reach a finished map with:
+pick window -> calibrate -> Run.
+
 Reviewer notes carried in:
+- FIX-SURVEY-1 (lead, merged before this card): the survey stopped after 1-3 strokes on the live
+  game because raw tilted frames never matched over a full stroke. Now: edge = picture unchanged
+  (DEFAULT_EDGE_UNCHANGED_THRESHOLD), unsure matches keep going (guessed step = last good step,
+  total marked partial, gives up after DEFAULT_MAX_UNSURE_IN_ROW), and the survey rectifies when a
+  saved perspective fits. P3B-RUN must use the same edge rule and the same rectification.
 - P1C-REV-1: in the real stitched L2 strip (`output\real-20261204-153948_L2-20261204-222641`) game
   banners ("You got Lv.9 Boomer Spoils!") are baked into the map, once as a cut half banner. A
   keyframe must not contain a banner: detect the banner band (a dark horizontal strip that stays
@@ -86,7 +99,13 @@ Work only inside that worktree. Run `pnpm install` in apps/desktop of the worktr
             viewer; StitchSummary shown. Target: the fake run's output folder opens with
             synthetic_end_to_end's checks (solve error <= 2 px).
 
- P3B-UI     Run screen: live preview, a coverage mini-map (keyframe rectangles on the planned
+ P3B-AUTO   Run without any prior step: if no survey fits, Run does the width and height passes
+            first (D22), then the capture. If no perspective fits, fit it from the survey's settled
+            frames (fit_perspective_from_frames) and save it, then rectify. Target: fake run from a
+            fresh config (no survey, no perspective, tilted fake camera as in
+            tests/survey_tilted.rs) ends with a stitched map, >= 99 % coverage, one Run call.
+
+ P3B-UI     Run screen (one main button, D22; advanced tools folded away): live preview, a coverage mini-map (keyframe rectangles on the planned
             grid), "keyframe 120 / 252", column, elapsed / remaining minutes, Stop (F9 hint), the
             result (folder, keyframes, why it stopped: done / Stop / hotkey / focus lost / mouse
             moved / zoom changed / error), Stitch and Open in Chrome. Start disabled while offline,

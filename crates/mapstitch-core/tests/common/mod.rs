@@ -82,6 +82,19 @@ impl SynthWorld {
         Self { size, pixels }
     }
 
+    /// Returns the BGRA pixel at `(x, y)`, clamped to the world bounds.
+    pub fn pixel(&self, x: i64, y: i64) -> [u8; 4] {
+        let cx = x.clamp(0, self.size.width as i64 - 1) as usize;
+        let cy = y.clamp(0, self.size.height as i64 - 1) as usize;
+        let i = (cy * self.size.width as usize + cx) * 4;
+        [
+            self.pixels[i],
+            self.pixels[i + 1],
+            self.pixels[i + 2],
+            self.pixels[i + 3],
+        ]
+    }
+
     /// Cuts a `view_size` view at `(x, y)` with `extra_pad_bytes` of sentinel padding per row.
     pub fn cut_view(&self, x: u32, y: u32, view_size: Size, extra_pad_bytes: usize) -> Frame {
         assert!(

@@ -90,3 +90,13 @@ changed only by a new entry that names the one it replaces.
   (`L2`, `611x862`, block residual `8.640->0.421 px` RMS) and `tilt_y = 1.830925e-4`,
   `tilt_x = 2.328862e-7` (`L1`, `869x672`, `7.403->0.562 px` RMS). Rectified frames match with plain
   2D translation and compose seams by nearest tile centre (`P4A-REV-3`).
+- **D22 — 2026-12-04 — One Run button; the edge is where the picture stops changing (owner).**
+  A new user sees one main button, Run. Run does everything by itself: moves to the start corner,
+  sweeps one way until a stroke no longer changes the picture (that is the edge), measures the
+  width, returns, measures the height the same way, then captures row by row from those numbers
+  and stitches. An unsure match never stops a pass; only an unchanged picture (edge), Stop / F9 /
+  focus loss / mouse moved, a zoom change or an error do. The camera tilt (D21) is fitted
+  automatically from the frames Run already takes, with no separate step. Record frames, Measure
+  perspective and the separate width / height buttons move to an "Advanced" fold (debug only).
+  First part (edge rule, unsure matches keep going, optional saved perspective in the survey)
+  landed in fix/survey-rectify; the rest is in P3B.

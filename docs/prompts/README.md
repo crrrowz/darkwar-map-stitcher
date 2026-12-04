@@ -19,7 +19,7 @@ then:       phase 5 (L2 at scale, L1/L2 layers), phase 6 (polish)
 
 | ID  | Card | Phase | Status |
 |-----|------|-------|--------|
-| P3B | [Full run from the survey + keyframes + coverage + stitch](P3B-full-run.md) | 3b | ready once the owner has a good L1 survey; carries P1C-REV-1 (no game banners in keyframes) |
+| P3B | [Full run from the survey + keyframes + coverage + stitch](P3B-full-run.md) | 3b | ready after fix/survey-rectify; D22 one Run button does survey + capture; carries P1C-REV-1 (no banners) and FIX-SURVEY-1 |
 
 ## Planned (not written yet)
 

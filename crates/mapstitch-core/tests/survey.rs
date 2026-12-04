@@ -213,7 +213,7 @@ fn stop_mid_pass_ends_cleanly_as_partial() {
 }
 
 #[test]
-fn unconfident_step_stops_as_edge_reached_or_unsure_without_adding_guess() {
+fn unsure_step_does_not_stop_the_pass_and_marks_the_total_estimated() {
     let crop = Rect::new(60, 80, 600, 700);
     let world = SynthWorld::new(88, Size::new(5_000, 1_000), WorldKind::Plain);
     let mut rig = FakeRig::new(world, 0, 100, crop);
@@ -236,12 +236,11 @@ fn unconfident_step_stops_as_edge_reached_or_unsure_without_adding_guess() {
     )
     .expect("unsure pass");
 
-    assert_eq!(res.reason, SurveyStopReason::EdgeReachedOrUnsure);
-    assert!(res.partial);
-    // Only the 2 confident steps before drag #3 (which returned NearFlat) are counted.
-    let expected_px = 2 * 330 + 600;
-    assert_eq!(
-        res.total_px, expected_px,
-        "unconfident 3rd step must never be added to total"
-    );
+    // Drag #3 changes the picture but cannot be matched: the pass keeps going, counts it as the
+    // last good step (330 px) and marks the total as estimated. Drag #4 leaves the picture
+    // unchanged, which is the owner's edge rule.
+    assert_eq!(res.reason, SurveyStopReason::EdgeReached);
+    assert!(res.partial, "a guessed step marks the total as estimated");
+    assert_eq!(res.strokes, 4);
+    assert_eq!(res.total_px, 3 * 330 + 600);
 }
