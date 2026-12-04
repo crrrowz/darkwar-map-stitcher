@@ -42,6 +42,24 @@ pub(crate) fn format_hwnd(hwnd: HWND) -> String {
     format!("0x{:08X}", hwnd.0 as usize)
 }
 
+pub(crate) fn parse_hwnd(id: &str) -> Result<HWND> {
+    let trimmed = id.trim();
+    let raw = if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        usize::from_str_radix(hex, 16)
+    } else {
+        trimmed.parse::<usize>()
+    }
+    .map_err(|_| Error::Invalid(format!("invalid window id: {id}")))?;
+
+    if raw == 0 {
+        return Err(Error::Invalid("window id must not be zero".into()));
+    }
+    Ok(HWND(raw as *mut core::ffi::c_void))
+}
+
 struct EnumState {
     own_pid: u32,
     windows: Vec<WindowInfo>,
@@ -237,5 +255,16 @@ mod tests {
         let mut w = normal_candidate();
         w.client_size = Size::new(0, 720);
         assert!(!should_keep_window(&w));
+    }
+
+    #[test]
+    fn hwnd_round_trip_and_rejects_bad_ids() {
+        let hwnd = HWND(0x000A_0B12usize as *mut core::ffi::c_void);
+        let text = format_hwnd(hwnd);
+        assert_eq!(text, "0x000A0B12");
+        assert_eq!(parse_hwnd(&text).expect("parse hex").0, hwnd.0);
+        assert_eq!(parse_hwnd("658194").expect("parse dec").0, hwnd.0);
+        assert!(matches!(parse_hwnd("0"), Err(Error::Invalid(_))));
+        assert!(matches!(parse_hwnd("not-a-hwnd"), Err(Error::Invalid(_))));
     }
 }
