@@ -21,6 +21,7 @@ pub mod settings;
 pub mod solver;
 pub mod still;
 pub mod stitch;
+pub mod tracker;
 pub mod window;
 
 pub use base64::encode_base64;
@@ -49,4 +50,5 @@ pub use settings::{CaptureSettings, ZoomLevel};
 pub use solver::{LinkResidual, SolveResult, solve_positions};
 pub use still::{StillFrame, StillOptions, frame_difference, wait_for_still};
 pub use stitch::{StitchReport, StitchSummary, Stitcher};
+pub use tracker::{DEFAULT_TRACKER_STILL_THRESHOLD, TrackStep, Tracker, TrackerOptions};
 pub use window::WindowInfo;
