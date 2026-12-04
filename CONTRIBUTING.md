@@ -23,7 +23,8 @@ In particular:
 1. **Branch / worktree per change:** Create a feature or fix branch from `main` (or an isolated `git worktree` if working on multiple changes).
 2. **Test first:**
    - Core logic belongs in `crates/mapstitch-core` with unit tests or small cropped fixture tests in `crates/mapstitch-core/tests/fixtures/`.
-   - Never commit full captures (`output/`), raw recordings (`recordings/`), or frames showing player names/chat in test fixtures.
+   - Never commit full captures (`output/`), raw recordings (`recordings/`), local map backups (`backups/`), published pyramids (`site/maps/*/`), or frames showing player names/chat in test fixtures.
+   - Published maps live exclusively on the single-commit orphan `gh-pages` branch managed by `scripts/publish-map.ps1` ([D27](docs/planning/decisions.md)); `main` keeps only the static `site/` viewer UI and empty `site/maps/index.json`.
    - For Windows-only changes (`crates/mapstitch-win`), include clear manual verification steps in your PR description.
 3. **Small, focused commits:** Keep PRs scoped to one bug or feature.
 

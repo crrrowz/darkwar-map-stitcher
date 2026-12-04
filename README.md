@@ -38,8 +38,8 @@ crates/
                     F9/focus/cursor safety monitor, DiskTileStore
 apps/desktop/       Tauri 2 shell (src-tauri/) + React/TS UI (src/)
 viewer/             Offline OpenSeadragon 6.1.1 viewer template copied to outputs
-site/               GitHub Pages map portal serving the latest L1 & L2 pyramids
-scripts/            PowerShell helpers (publish-map.ps1)
+site/               Static map portal UI (deployed with latest pyramids on gh-pages)
+scripts/            PowerShell helpers (publish-map.ps1 -> orphan gh-pages + 3-day backups)
 docs/               Planning index, architecture decisions (D1–D26), assets
 ```
 
@@ -86,15 +86,19 @@ pnpm tauri build
 
 ## How to Publish Maps to GitHub Pages
 
-After capturing an `L1` and/or `L2` map under `output/<capture_id>/`, publish only the compressed JPEG DZI pyramid (no raw BMP keyframes) to `site/maps/<level>/`:
+Published maps live on a **single-commit orphan `gh-pages` branch** (never on `main`), keeping repository history small ([D27](docs/planning/decisions.md)). After capturing an `L1` and/or `L2` map under `output/<capture_id>/`, run:
 
 ```powershell
-.\scripts\publish-map.ps1 -OutputDir "output\20261205-010000_L1" -Level L1 -Commit
-.\scripts\publish-map.ps1 -OutputDir "output\20261205-013000_L2" -Level L2 -Commit
-git push origin main
+.\scripts\publish-map.ps1 -OutputDir "output\20261205-010000_L1" -WhatIf   # preview first
+.\scripts\publish-map.ps1 -OutputDir "output\20261205-010000_L1"
+.\scripts\publish-map.ps1 -OutputDir "output\20261205-013000_L2"
+git push -f origin gh-pages
 ```
 
-Pushing to `main` triggers [`.github/workflows/pages.yml`](.github/workflows/pages.yml) to deploy `site/` to GitHub Pages.
+Each publish:
+- Moves the previous map of that level from `gh-pages` into local `backups\maps\<level>\<old_capture_id>\` (git-ignored) and automatically deletes backups older than 3 days (`-KeepDays 3`).
+- Copies only `map.dzi`, `viewer.json`, and compressed JPEG pyramid tiles (`map_files/**/*.jpg` — no BMP keyframes), preserves other published levels, and updates `maps/index.json`.
+- Rebuilds `gh-pages` from scratch as one orphan commit so GitHub Pages (**Deploy from branch `gh-pages` / `(root)`**) serves the latest maps without growing git history.
 
 ---
 

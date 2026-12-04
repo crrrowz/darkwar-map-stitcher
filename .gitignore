@@ -13,9 +13,10 @@ Thumbs.db
 # Map captures (large, may contain other players' names)
 /output/
 /recordings/
-# Never commit raw BMP keyframes inside the published site
-site/maps/**/*.bmp
-site/maps/*/tiles/
+# Published maps live on the orphan gh-pages branch, never on main
+site/maps/*/
+# Local temporary backups of previously published maps (auto-pruned after 3 days)
+/backups/
 # Rust
 /target/
 # Web UI

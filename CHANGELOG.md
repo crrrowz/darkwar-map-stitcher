@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Open-source repository setup: `MIT` license, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, issue & PR templates, planning index (`docs/planning/README.md`), and project banner (`docs/assets/banner.png`).
-- GitHub Pages map portal (`site/`) displaying the latest L1 (World) and L2 (Loot) deep-zoom maps using the offline OpenSeadragon viewer, plus deployment workflow (`.github/workflows/pages.yml`).
-- Owner publish script (`scripts/publish-map.ps1`) to copy JPEG pyramid tiles from an `output/` capture into `site/maps/<level>/`, update `site/maps/index.json`, and commit.
+- GitHub Pages map portal (`site/`) displaying the latest L1 (World) and L2 (Loot) deep-zoom maps using the offline OpenSeadragon viewer, deployed from the single-commit orphan `gh-pages` branch (D27).
+- Owner publish script (`scripts/publish-map.ps1`) that archives the previous map of that level to local `backups/maps/` (3-day retention), copies JPEG pyramid tiles + `.dzi` + `viewer.json` (no BMPs), updates `maps/index.json`, rebuilds `gh-pages` as one orphan commit, and supports `-WhatIf`.
 
 ## [0.2.0-dev] - 2026-12-05
 

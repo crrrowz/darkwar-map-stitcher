@@ -119,3 +119,11 @@ changed only by a new entry that names the one it replaces.
   site (owner).** Publish this repository as `https://github.com/crrrowz/darkwar-map-stitcher` and
   host the latest L1 and L2 maps on GitHub Pages at
   `https://crrrowz.github.io/darkwar-map-stitcher/`.
+- **D27 — 2026-12-05 — Publish only the latest map per level on an orphan `gh-pages` branch, with
+  3-day local backups (owner; updates D24/D26).** Maps are never committed to `main`
+  (`site/maps/*/` and `/backups/` are git-ignored; `main` keeps only `site/` UI and an empty
+  `site/maps/index.json`). Each `scripts/publish-map.ps1` run moves the previously published map of
+  that level into local `backups\maps\<level>\<old_capture_id>\`, prunes backups older than 3 days,
+  and rebuilds `gh-pages` as a single orphan commit (site files + latest map of each level, JPEG
+  tiles + `.dzi` + `viewer.json` only). GitHub Pages deploys directly from branch `gh-pages` (`/`
+  root) instead of a `main` workflow so pushing code never overwrites published maps.
