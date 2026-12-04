@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use jpeg_encoder::{ColorType, Encoder};
-use mapstitch_core::{Error, Frame, Result, Size, TileId, TileStore, encode_bmp};
+use mapstitch_core::{Error, Frame, Result, TileId, TileStore, decode_bmp, encode_bmp};
 
 /// JPEG quality used for deep-zoom pyramid tiles.
 pub const PYRAMID_JPEG_QUALITY: u8 = 90;
@@ -116,62 +116,6 @@ pub fn resolve_inside_root(root: &Path, relative_path: &str) -> Result<PathBuf> 
     }
 
     Ok(root.join(clean))
-}
-
-fn decode_bmp(bytes: &[u8]) -> Result<Frame> {
-    if bytes.len() < 54 || &bytes[0..2] != b"BM" {
-        return Err(Error::Invalid("not a valid BMP file".into()));
-    }
-    let pixel_offset = u32::from_le_bytes([bytes[10], bytes[11], bytes[12], bytes[13]]) as usize;
-    let dib_size = u32::from_le_bytes([bytes[14], bytes[15], bytes[16], bytes[17]]);
-    if dib_size < 40 {
-        return Err(Error::Invalid("unsupported BMP DIB header".into()));
-    }
-    let width = i32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]);
-    let height = i32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]);
-    let bpp = u16::from_le_bytes([bytes[28], bytes[29]]);
-    let compression = u32::from_le_bytes([bytes[30], bytes[31], bytes[32], bytes[33]]);
-
-    if width <= 0 || height == 0 {
-        return Err(Error::Invalid("invalid BMP dimensions".into()));
-    }
-    if compression != 0 || (bpp != 24 && bpp != 32) {
-        return Err(Error::Invalid(format!(
-            "unsupported BMP format: bpp={bpp}, compression={compression}"
-        )));
-    }
-
-    let w = width as u32;
-    let h = height.unsigned_abs();
-    let top_down = height < 0;
-    let bytes_per_px = (bpp / 8) as usize;
-    let src_stride = (w as usize * bytes_per_px + 3) & !3;
-    let needed = pixel_offset + src_stride * h as usize;
-    if bytes.len() < needed {
-        return Err(Error::Invalid("truncated BMP pixel data".into()));
-    }
-
-    let dst_stride = w as usize * Frame::BYTES_PER_PIXEL;
-    let mut out = vec![0u8; dst_stride * h as usize];
-    for y in 0..h {
-        let src_y = if top_down { y } else { h - 1 - y };
-        let src_row = &bytes[pixel_offset + src_y as usize * src_stride..];
-        let dst_row = &mut out[y as usize * dst_stride..];
-        for x in 0..w as usize {
-            let s = x * bytes_per_px;
-            let d = x * 4;
-            dst_row[d] = src_row[s];
-            dst_row[d + 1] = src_row[s + 1];
-            dst_row[d + 2] = src_row[s + 2];
-            dst_row[d + 3] = if bytes_per_px == 4 {
-                src_row[s + 3]
-            } else {
-                255
-            };
-        }
-    }
-
-    Frame::new(Size::new(w, h), dst_stride, out)
 }
 
 #[cfg(test)]
