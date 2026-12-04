@@ -13,6 +13,7 @@ pub mod manifest;
 pub mod matching;
 pub mod ports;
 pub mod settings;
+pub mod solver;
 pub mod stitch;
 pub mod window;
 
@@ -25,5 +26,6 @@ pub use manifest::{Link, Manifest, TileEntry};
 pub use matching::{OffsetMatch, measure_offset};
 pub use ports::{Clock, CoreEvent, Drag, EventSink, FrameSource, Pointer, TileId, TileStore};
 pub use settings::{CaptureSettings, ZoomLevel};
+pub use solver::{LinkResidual, SolveResult, solve_positions};
 pub use stitch::{StitchSummary, Stitcher};
 pub use window::WindowInfo;
