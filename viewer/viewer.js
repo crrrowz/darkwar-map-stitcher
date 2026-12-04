@@ -60,6 +60,8 @@
     const osd = window.OpenSeadragon({
       element: viewerEl,
       tileSources: toDziSource(layers[0]),
+      // file:// tiles are cross-origin for WebGL (texture upload fails); canvas works offline.
+      drawer: "canvas",
       showNavigationControl: false,
       crossOriginPolicy: false,
       ajaxWithCredentials: false,
