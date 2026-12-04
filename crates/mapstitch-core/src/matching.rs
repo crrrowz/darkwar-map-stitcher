@@ -110,11 +110,14 @@ pub fn measure_offset_with_min_overlap(
     // Small images: score directly at full resolution.
     if size.width < 64 || size.height < 64 {
         let min_ov = min_overlap_pixels(size, min_overlap_fraction);
+        let pair = RefinePair {
+            p: &p_gray,
+            n: &n_gray,
+            p_gray: &p_gray,
+            n_gray: &n_gray,
+        };
         return refine_full_res(
-            &p_gray,
-            &n_gray,
-            &p_gray,
-            &n_gray,
+            &pair,
             expected,
             (min_dx, max_dx, min_dy, max_dy),
             min_ov.width,
@@ -211,11 +214,14 @@ pub fn measure_offset_with_min_overlap(
     // Stage 1x: refine around the winning 2x peak(s), clamped to allowed search bounds.
     let min_ov1 = min_overlap_pixels(size, min_overlap_fraction);
     if best2.is_empty() {
+        let pair = RefinePair {
+            p: &p_coarse1,
+            n: &n_coarse1,
+            p_gray: &p_gray,
+            n_gray: &n_gray,
+        };
         return refine_full_res(
-            &p_coarse1,
-            &n_coarse1,
-            &p_gray,
-            &n_gray,
+            &pair,
             expected,
             (min_dx, max_dx, min_dy, max_dy),
             min_ov1.width,
@@ -421,11 +427,9 @@ fn suppress_stationary_overlays(
         && !stationary_blocks.is_empty()
         && stationary_blocks.len() * 3 <= textured_blocks
     {
-        let fill_gray = if non_banner_cnt > 0 {
-            (non_banner_sum / non_banner_cnt) as u8
-        } else {
-            120
-        };
+        let fill_gray = non_banner_sum
+            .checked_div(non_banner_cnt)
+            .map_or(120, |avg| avg as u8);
         for (bx, by) in stationary_blocks {
             let y0 = by * BLK;
             let x0 = bx * BLK;
@@ -438,6 +442,33 @@ fn suppress_stationary_overlays(
             }
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct WarpFit {
+    px: [f64; 4],
+    py: [f64; 4],
+}
+
+struct BlockGridMatch {
+    dx: i32,
+    dy: i32,
+    score: f64,
+    fit: WarpFit,
+}
+
+struct BlockBest {
+    offset: Offset,
+    score: f64,
+    dist2: i64,
+    fit: WarpFit,
+}
+
+struct RefinePair<'a> {
+    p: &'a GrayImage,
+    n: &'a GrayImage,
+    p_gray: &'a GrayImage,
+    n_gray: &'a GrayImage,
 }
 
 /// Evaluates candidate seeds with a 2-pass per-block local alignment (`4x4` grid) and fits a
@@ -458,10 +489,10 @@ fn refine_block_warp(
     let w = p_gray_masked.size().width as i32;
     let h = p_gray_masked.size().height as i32;
     let (bx0, bx1, by0, by1) = bounds;
-    let mut best: Option<(Offset, f64, i64, ([f64; 4], [f64; 4]))> = None;
+    let mut best: Option<BlockBest> = None;
 
     for &(cdx, cdy) in seeds {
-        let Some((cur_dx, cur_dy, avg, px_fit, py_fit)) = eval_block_grid(
+        let Some(grid_match) = eval_block_grid(
             p_gray_masked,
             n_gray_masked,
             p_hp,
@@ -479,8 +510,8 @@ fn refine_block_warp(
         if overlap_rect(
             w,
             h,
-            cur_dx,
-            cur_dy,
+            grid_match.dx,
+            grid_match.dy,
             min_ov.width as i32,
             min_ov.height as i32,
         )
@@ -488,31 +519,34 @@ fn refine_block_warp(
         {
             continue;
         }
-        let d2 = dist2(cur_dx, cur_dy, expected);
-        let sk = score_key(avg);
+        let d2 = dist2(grid_match.dx, grid_match.dy, expected);
+        let sk = score_key(grid_match.score);
         let better = match best {
             None => true,
-            Some((_, bs, bd2, _)) => {
-                let bk = score_key(bs);
-                sk > bk || (sk == bk && d2 < bd2)
+            Some(ref b) => {
+                let bk = score_key(b.score);
+                sk > bk || (sk == bk && d2 < b.dist2)
             }
         };
         if better {
-            best = Some((
-                Offset::new(cur_dx.clamp(bx0, bx1), cur_dy.clamp(by0, by1)),
-                avg,
-                d2,
-                (px_fit, py_fit),
-            ));
+            best = Some(BlockBest {
+                offset: Offset::new(grid_match.dx.clamp(bx0, bx1), grid_match.dy.clamp(by0, by1)),
+                score: grid_match.score,
+                dist2: d2,
+                fit: grid_match.fit,
+            });
         }
     }
 
     // Converge from the winning seed with slope-guided 1-px symmetric search so outer
     // perspective blocks align cleanly and forward/reverse sample identical pixels.
-    if let Some((seed, _, _, mut plane)) = best {
-        let (mut cur_dx, mut cur_dy) = (seed.dx, seed.dy);
+    if let Some(first_best) = best {
+        let mut cur_dx = first_best.offset.dx;
+        let mut cur_dy = first_best.offset.dy;
+        let mut plane = first_best.fit;
+        best = Some(first_best);
         for _pass in 0..4 {
-            let Some((dx2, dy2, avg2, px2, py2)) = eval_block_grid(
+            let Some(gm) = eval_block_grid(
                 p_gray_masked,
                 n_gray_masked,
                 p_hp,
@@ -526,19 +560,28 @@ fn refine_block_warp(
             ) else {
                 break;
             };
-            if overlap_rect(w, h, dx2, dy2, min_ov.width as i32, min_ov.height as i32).is_none() {
+            if overlap_rect(
+                w,
+                h,
+                gm.dx,
+                gm.dy,
+                min_ov.width as i32,
+                min_ov.height as i32,
+            )
+            .is_none()
+            {
                 break;
             }
-            let converged = dx2 == cur_dx && dy2 == cur_dy;
-            cur_dx = dx2;
-            cur_dy = dy2;
-            plane = (px2, py2);
-            best = Some((
-                Offset::new(cur_dx, cur_dy),
-                avg2,
-                dist2(cur_dx, cur_dy, expected),
-                plane,
-            ));
+            let converged = gm.dx == cur_dx && gm.dy == cur_dy;
+            cur_dx = gm.dx;
+            cur_dy = gm.dy;
+            plane = gm.fit;
+            best = Some(BlockBest {
+                offset: Offset::new(cur_dx, cur_dy),
+                score: gm.score,
+                dist2: dist2(cur_dx, cur_dy, expected),
+                fit: plane,
+            });
             if converged {
                 break;
             }
@@ -546,10 +589,10 @@ fn refine_block_warp(
     }
 
     match best {
-        Some((offset, score, _, _)) => {
-            let score_f32 = score.clamp(-1.0, 1.0) as f32;
+        Some(b) => {
+            let score_f32 = b.score.clamp(-1.0, 1.0) as f32;
             OffsetMatch {
-                offset,
+                offset: b.offset,
                 score: score_f32,
                 confident: score_f32 >= MIN_CONFIDENT_SCORE,
             }
@@ -661,10 +704,10 @@ fn eval_block_grid(
     cdx: i32,
     cdy: i32,
     coarse_step: i32,
-    guided_plane: Option<([f64; 4], [f64; 4])>,
+    guided_plane: Option<WarpFit>,
     bounds: (i32, i32, i32, i32),
     min_ov: Size,
-) -> Option<(i32, i32, f64, [f64; 4], [f64; 4])> {
+) -> Option<BlockGridMatch> {
     let w = p_gray_masked.size().width as i32;
     let h = p_gray_masked.size().height as i32;
     let (bx0, bx1, by0, by1) = bounds;
@@ -705,11 +748,11 @@ fn eval_block_grid(
             let u0 = (x0 as f64 + bw as f64 / 2.0 - half_w) / half_w;
             let v0 = (y0 as f64 + bh as f64 / 2.0 - half_h) / half_h;
             let (base_jx, base_jy, search_r) = match guided_plane {
-                Some((px_fit, py_fit)) => {
+                Some(fit) => {
                     let gx_pred =
-                        (px_fit[1] * u0 + px_fit[2] * v0 + px_fit[3] * v0 * v0).round() as i32;
+                        (fit.px[1] * u0 + fit.px[2] * v0 + fit.px[3] * v0 * v0).round() as i32;
                     let gy_pred =
-                        (py_fit[1] * u0 + py_fit[2] * v0 + py_fit[3] * v0 * v0).round() as i32;
+                        (fit.py[1] * u0 + fit.py[2] * v0 + fit.py[3] * v0 * v0).round() as i32;
                     (gx_pred.clamp(-36, 36), gy_pred.clamp(-42, 42), 10i32)
                 }
                 None => (0, 0, pad_x.max(pad_y) as i32),
@@ -846,7 +889,15 @@ fn eval_block_grid(
 
     let final_dx = (cdx + px_fit[0].round() as i32).clamp(bx0, bx1);
     let final_dy = (cdy + py_fit[0].round() as i32).clamp(by0, by1);
-    Some((final_dx, final_dy, avg, px_fit, py_fit))
+    Some(BlockGridMatch {
+        dx: final_dx,
+        dy: final_dy,
+        score: avg,
+        fit: WarpFit {
+            px: px_fit,
+            py: py_fit,
+        },
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1014,15 +1065,16 @@ fn solve_4x4(mut a: [[f64; 4]; 4], mut b: [f64; 4]) -> Option<[f64; 4]> {
         a.swap(col, piv);
         b.swap(col, piv);
         let inv = 1.0 / a[col][col];
-        for c in col..4 {
-            a[col][c] *= inv;
+        for cell in &mut a[col][col..4] {
+            *cell *= inv;
         }
         b[col] *= inv;
+        let piv_row = a[col];
         for row in 0..4 {
             if row != col {
                 let f = a[row][col];
-                for c in col..4 {
-                    a[row][c] -= f * a[col][c];
+                for (dst, &src) in a[row][col..4].iter_mut().zip(&piv_row[col..4]) {
+                    *dst -= f * src;
                 }
                 b[row] -= f * b[col];
             }
@@ -1097,10 +1149,7 @@ fn patch_zncc(
 }
 
 fn refine_full_res(
-    p: &GrayImage,
-    n: &GrayImage,
-    p_gray: &GrayImage,
-    n_gray: &GrayImage,
+    pair: &RefinePair<'_>,
     expected: Offset,
     bounds: (i32, i32, i32, i32),
     min_ov_w: u32,
@@ -1114,10 +1163,10 @@ fn refine_full_res(
         }
     }
     evaluate_full_res_coords(
-        p,
-        n,
-        p_gray,
-        n_gray,
+        pair.p,
+        pair.n,
+        pair.p_gray,
+        pair.n_gray,
         expected,
         &coords,
         Size::new(min_ov_w, min_ov_h),
