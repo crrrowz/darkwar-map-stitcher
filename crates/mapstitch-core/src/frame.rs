@@ -61,7 +61,7 @@ impl Frame {
         let mut pixels = Vec::with_capacity(w * h);
         for y in 0..self.size.height {
             let row = self.row(y).expect("y < height");
-            for px in row.chunks_exact(Self::BYTES_PER_PIXEL) {
+            for px in row.as_chunks::<{ Self::BYTES_PER_PIXEL }>().0 {
                 let b = px[0] as u32;
                 let g = px[1] as u32;
                 let r = px[2] as u32;
@@ -100,7 +100,7 @@ impl Frame {
                 let row = self.row((oy * f + dy) as u32).expect("within height");
                 for (ox, acc) in sums.iter_mut().enumerate() {
                     let block = &row[ox * f * 4..(ox + 1) * f * 4];
-                    for px in block.chunks_exact(4) {
+                    for px in block.as_chunks::<4>().0 {
                         acc[0] += px[0] as u32;
                         acc[1] += px[1] as u32;
                         acc[2] += px[2] as u32;
@@ -318,7 +318,7 @@ mod tests {
             let f_small = f.downscale(4).expect("frame downscale");
             for y in 0..f_small.size().height {
                 let row = f_small.row(y).expect("row");
-                for px in row.chunks_exact(4) {
+                for px in row.as_chunks::<4>().0 {
                     assert_eq!(px, &bgra);
                 }
             }

@@ -135,27 +135,16 @@ pub fn measure_offset(
     // Stage 4x
     let s4 = IntegralPair::new(&p4, &n4);
     let exp4 = Offset::new(div_round(expected.dx, 4), div_round(expected.dy, 4));
-    let min_ov4 = ((p4.size().width / 10).max(8)).min(p4.size().width);
-    let min_oh4 = ((p4.size().height / 10).max(8)).min(p4.size().height);
-    let b4_min_x = floor_div(min_dx, 4) - 1;
-    let b4_max_x = ceil_div(max_dx, 4) + 1;
-    let b4_min_y = floor_div(min_dy, 4) - 1;
-    let b4_max_y = ceil_div(max_dy, 4) + 1;
+    let min_ov4 = Size::new(
+        (p4.size().width / 10).max(8).min(p4.size().width),
+        (p4.size().height / 10).max(8).min(p4.size().height),
+    );
+    let b4 = SearchBounds::scaled(min_dx, max_dx, min_dy, max_dy, 4);
 
     let mut list4 = if seeds_for_4x.is_empty() {
-        search_rect(
-            &s4, b4_min_x, b4_max_x, b4_min_y, b4_max_y, exp4, min_ov4, min_oh4,
-        )
+        search_rect(&s4, b4, exp4, min_ov4)
     } else {
-        search_around_seeds(
-            &s4,
-            &seeds_for_4x,
-            3,
-            (b4_min_x, b4_max_x, b4_min_y, b4_max_y),
-            exp4,
-            min_ov4,
-            min_oh4,
-        )
+        search_around_seeds(&s4, &seeds_for_4x, 3, b4, exp4, min_ov4)
     };
     let seeds_for_2x: Vec<(i32, i32)> = top_distinct_peaks(&mut list4, 12, 2, Some(0.15))
         .into_iter()
@@ -165,27 +154,16 @@ pub fn measure_offset(
     // Stage 2x
     let s2 = IntegralPair::new(&p2, &n2);
     let exp2 = Offset::new(div_round(expected.dx, 2), div_round(expected.dy, 2));
-    let min_ov2 = ((p2.size().width / 10).max(12)).min(p2.size().width);
-    let min_oh2 = ((p2.size().height / 10).max(12)).min(p2.size().height);
-    let b2_min_x = floor_div(min_dx, 2) - 1;
-    let b2_max_x = ceil_div(max_dx, 2) + 1;
-    let b2_min_y = floor_div(min_dy, 2) - 1;
-    let b2_max_y = ceil_div(max_dy, 2) + 1;
+    let min_ov2 = Size::new(
+        (p2.size().width / 10).max(12).min(p2.size().width),
+        (p2.size().height / 10).max(12).min(p2.size().height),
+    );
+    let b2 = SearchBounds::scaled(min_dx, max_dx, min_dy, max_dy, 2);
 
     let mut list2 = if seeds_for_2x.is_empty() {
-        search_rect(
-            &s2, b2_min_x, b2_max_x, b2_min_y, b2_max_y, exp2, min_ov2, min_oh2,
-        )
+        search_rect(&s2, b2, exp2, min_ov2)
     } else {
-        search_around_seeds(
-            &s2,
-            &seeds_for_2x,
-            3,
-            (b2_min_x, b2_max_x, b2_min_y, b2_max_y),
-            exp2,
-            min_ov2,
-            min_oh2,
-        )
+        search_around_seeds(&s2, &seeds_for_2x, 3, b2, exp2, min_ov2)
     };
     let best2 = top_distinct_peaks(&mut list2, 9, 4, Some(0.08));
 
@@ -212,9 +190,37 @@ pub fn measure_offset(
         &seeds1,
         radius,
         (min_dx, max_dx, min_dy, max_dy),
-        min_ov1,
-        min_oh1,
+        Size::new(min_ov1, min_oh1),
     )
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SearchBounds {
+    min_x: i32,
+    max_x: i32,
+    min_y: i32,
+    max_y: i32,
+}
+
+impl SearchBounds {
+    fn scaled(min_dx: i32, max_dx: i32, min_dy: i32, max_dy: i32, factor: i32) -> Self {
+        Self {
+            min_x: floor_div(min_dx, factor) - 1,
+            max_x: ceil_div(max_dx, factor) + 1,
+            min_y: floor_div(min_dy, factor) - 1,
+            max_y: ceil_div(max_dy, factor) + 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Overlap {
+    px0: usize,
+    py0: usize,
+    nx0: usize,
+    ny0: usize,
+    w: usize,
+    h: usize,
 }
 
 fn refine_full_res(
@@ -232,10 +238,9 @@ fn refine_full_res(
             coords.push((dx, dy));
         }
     }
-    evaluate_full_res_coords(p, n, expected, &coords, min_ov_w, min_ov_h)
+    evaluate_full_res_coords(p, n, expected, &coords, Size::new(min_ov_w, min_ov_h))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn refine_full_res_around_seeds(
     p: &GrayImage,
     n: &GrayImage,
@@ -243,8 +248,7 @@ fn refine_full_res_around_seeds(
     seeds: &[(i32, i32)],
     radius: i32,
     bounds: (i32, i32, i32, i32),
-    min_ov_w: u32,
-    min_ov_h: u32,
+    min_ov: Size,
 ) -> Result<OffsetMatch> {
     let (bx0, bx1, by0, by1) = bounds;
     let mut coords = Vec::new();
@@ -261,7 +265,7 @@ fn refine_full_res_around_seeds(
     }
     coords.sort_unstable();
     coords.dedup();
-    evaluate_full_res_coords(p, n, expected, &coords, min_ov_w, min_ov_h)
+    evaluate_full_res_coords(p, n, expected, &coords, min_ov)
 }
 
 fn evaluate_full_res_coords(
@@ -269,23 +273,20 @@ fn evaluate_full_res_coords(
     n: &GrayImage,
     expected: Offset,
     coords: &[(i32, i32)],
-    min_ov_w: u32,
-    min_ov_h: u32,
+    min_ov: Size,
 ) -> Result<OffsetMatch> {
     let w = p.size().width as i32;
     let h = p.size().height as i32;
     let mut best: Option<(Offset, f64, bool, i64)> = None;
 
     for &(dx, dy) in coords {
-        let Some((px0, py0, nx0, ny0, ow, oh)) =
-            overlap_rect(w, h, dx, dy, min_ov_w as i32, min_ov_h as i32)
-        else {
+        let Some(ov) = overlap_rect(w, h, dx, dy, min_ov.width as i32, min_ov.height as i32) else {
             continue;
         };
-        let (score, has_contrast) = if ow >= 64 && oh >= 64 {
-            trimmed_block_zncc(p, n, px0, py0, nx0, ny0, ow, oh)
+        let (score, has_contrast) = if ov.w >= 64 && ov.h >= 64 {
+            trimmed_block_zncc(p, n, ov)
         } else {
-            global_zncc_direct(p, n, px0, py0, nx0, ny0, ow, oh)
+            global_zncc_direct(p, n, ov)
         };
 
         let d2 = dist2(dx, dy, expected);
@@ -321,16 +322,7 @@ fn evaluate_full_res_coords(
 
 /// Computes a 4x4 block-wise trimmed ZNCC over the overlap so up to ~18% outlier patches
 /// (e.g. moving troops/clouds) are discarded without pulling the alignment off.
-fn trimmed_block_zncc(
-    p: &GrayImage,
-    n: &GrayImage,
-    px0: usize,
-    py0: usize,
-    nx0: usize,
-    ny0: usize,
-    ow: usize,
-    oh: usize,
-) -> (f64, bool) {
+fn trimmed_block_zncc(p: &GrayImage, n: &GrayImage, ov: Overlap) -> (f64, bool) {
     const GRID: usize = 4;
     let pw = p.size().width as usize;
     let nw = n.size().width as usize;
@@ -342,14 +334,14 @@ fn trimmed_block_zncc(
     let mut textured_tiles = 0usize;
 
     for ty in 0..GRID {
-        let y_start = (ty * oh) / GRID;
-        let y_end = ((ty + 1) * oh) / GRID;
+        let y_start = (ty * ov.h) / GRID;
+        let y_end = ((ty + 1) * ov.h) / GRID;
         if y_end <= y_start {
             continue;
         }
         for tx in 0..GRID {
-            let x_start = (tx * ow) / GRID;
-            let x_end = ((tx + 1) * ow) / GRID;
+            let x_start = (tx * ov.w) / GRID;
+            let x_end = ((tx + 1) * ov.w) / GRID;
             let tw = x_end - x_start;
             let th = y_end - y_start;
             if tw == 0 || th == 0 {
@@ -363,8 +355,10 @@ fn trimmed_block_zncc(
             let mut spn = 0u64;
 
             for ry in y_start..y_end {
-                let pr = &p_px[(py0 + ry) * pw + px0 + x_start..(py0 + ry) * pw + px0 + x_end];
-                let nr = &n_px[(ny0 + ry) * nw + nx0 + x_start..(ny0 + ry) * nw + nx0 + x_end];
+                let pr = &p_px
+                    [(ov.py0 + ry) * pw + ov.px0 + x_start..(ov.py0 + ry) * pw + ov.px0 + x_end];
+                let nr = &n_px
+                    [(ov.ny0 + ry) * nw + ov.nx0 + x_start..(ov.ny0 + ry) * nw + ov.nx0 + x_end];
                 let (mut rsp, mut rsn, mut rspp, mut rsnn, mut rspn) =
                     (0u32, 0u32, 0u32, 0u32, 0u32);
                 for (&a, &b) in pr.iter().zip(nr.iter()) {
@@ -410,26 +404,17 @@ fn trimmed_block_zncc(
     (avg, has_contrast)
 }
 
-fn global_zncc_direct(
-    p: &GrayImage,
-    n: &GrayImage,
-    px0: usize,
-    py0: usize,
-    nx0: usize,
-    ny0: usize,
-    ow: usize,
-    oh: usize,
-) -> (f64, bool) {
+fn global_zncc_direct(p: &GrayImage, n: &GrayImage, ov: Overlap) -> (f64, bool) {
     let pw = p.size().width as usize;
     let nw = n.size().width as usize;
     let p_px = p.pixels();
     let n_px = n.pixels();
-    let cnt = (ow * oh) as f64;
+    let cnt = (ov.w * ov.h) as f64;
 
     let (mut sp, mut sn, mut spp, mut snn, mut spn) = (0u64, 0u64, 0u64, 0u64, 0u64);
-    for ry in 0..oh {
-        let pr = &p_px[(py0 + ry) * pw + px0..(py0 + ry) * pw + px0 + ow];
-        let nr = &n_px[(ny0 + ry) * nw + nx0..(ny0 + ry) * nw + nx0 + ow];
+    for ry in 0..ov.h {
+        let pr = &p_px[(ov.py0 + ry) * pw + ov.px0..(ov.py0 + ry) * pw + ov.px0 + ov.w];
+        let nr = &n_px[(ov.ny0 + ry) * nw + ov.nx0..(ov.ny0 + ry) * nw + ov.nx0 + ov.w];
         let (mut rsp, mut rsn, mut rspp, mut rsnn, mut rspn) = (0u32, 0u32, 0u32, 0u32, 0u32);
         for (&a, &b) in pr.iter().zip(nr.iter()) {
             let au = a as u32;
@@ -490,7 +475,7 @@ impl<'a> IntegralPair<'a> {
     }
 
     fn zncc(&self, dx: i32, dy: i32, min_ov_w: u32, min_ov_h: u32) -> Option<f64> {
-        let (px0, py0, nx0, ny0, ow, oh) = overlap_rect(
+        let ov = overlap_rect(
             self.w as i32,
             self.h as i32,
             dx,
@@ -498,12 +483,40 @@ impl<'a> IntegralPair<'a> {
             min_ov_w as i32,
             min_ov_h as i32,
         )?;
-        let cnt = (ow * oh) as f64;
+        let cnt = (ov.w * ov.h) as f64;
         let stride = self.w + 1;
-        let sp = rect_sum(&self.sum_p, stride, px0, py0, px0 + ow, py0 + oh) as f64;
-        let spp = rect_sum(&self.sum_pp, stride, px0, py0, px0 + ow, py0 + oh) as f64;
-        let sn = rect_sum(&self.sum_n, stride, nx0, ny0, nx0 + ow, ny0 + oh) as f64;
-        let snn = rect_sum(&self.sum_nn, stride, nx0, ny0, nx0 + ow, ny0 + oh) as f64;
+        let sp = rect_sum(
+            &self.sum_p,
+            stride,
+            ov.px0,
+            ov.py0,
+            ov.px0 + ov.w,
+            ov.py0 + ov.h,
+        ) as f64;
+        let spp = rect_sum(
+            &self.sum_pp,
+            stride,
+            ov.px0,
+            ov.py0,
+            ov.px0 + ov.w,
+            ov.py0 + ov.h,
+        ) as f64;
+        let sn = rect_sum(
+            &self.sum_n,
+            stride,
+            ov.nx0,
+            ov.ny0,
+            ov.nx0 + ov.w,
+            ov.ny0 + ov.h,
+        ) as f64;
+        let snn = rect_sum(
+            &self.sum_nn,
+            stride,
+            ov.nx0,
+            ov.ny0,
+            ov.nx0 + ov.w,
+            ov.ny0 + ov.h,
+        ) as f64;
 
         let var_p = spp - (sp * sp) / cnt;
         let var_n = snn - (sn * sn) / cnt;
@@ -514,9 +527,9 @@ impl<'a> IntegralPair<'a> {
         let p_px = self.p.pixels();
         let n_px = self.n.pixels();
         let mut spn = 0u64;
-        for ry in 0..oh {
-            let pr = &p_px[(py0 + ry) * self.w + px0..(py0 + ry) * self.w + px0 + ow];
-            let nr = &n_px[(ny0 + ry) * self.w + nx0..(ny0 + ry) * self.w + nx0 + ow];
+        for ry in 0..ov.h {
+            let pr = &p_px[(ov.py0 + ry) * self.w + ov.px0..(ov.py0 + ry) * self.w + ov.px0 + ov.w];
+            let nr = &n_px[(ov.ny0 + ry) * self.w + ov.nx0..(ov.ny0 + ry) * self.w + ov.nx0 + ov.w];
             let mut row_dot = 0u32;
             for (&a, &b) in pr.iter().zip(nr.iter()) {
                 row_dot += (a as u32) * (b as u32);
@@ -557,18 +570,14 @@ fn rect_sum(sat: &[u64], stride: usize, x0: usize, y0: usize, x1: usize, y1: usi
 
 fn search_rect(
     pair: &IntegralPair<'_>,
-    min_x: i32,
-    max_x: i32,
-    min_y: i32,
-    max_y: i32,
+    bounds: SearchBounds,
     expected: Offset,
-    min_ov_w: u32,
-    min_ov_h: u32,
+    min_ov: Size,
 ) -> Vec<Candidate> {
     let mut out = Vec::new();
-    for dy in min_y..=max_y {
-        for dx in min_x..=max_x {
-            if let Some(score) = pair.zncc(dx, dy, min_ov_w, min_ov_h) {
+    for dy in bounds.min_y..=bounds.max_y {
+        for dx in bounds.min_x..=bounds.max_x {
+            if let Some(score) = pair.zncc(dx, dy, min_ov.width, min_ov.height) {
                 out.push(Candidate {
                     dx,
                     dy,
@@ -585,34 +594,33 @@ fn search_around_seeds(
     pair: &IntegralPair<'_>,
     seeds: &[(i32, i32)],
     radius: i32,
-    bounds: (i32, i32, i32, i32),
+    bounds: SearchBounds,
     expected: Offset,
-    min_ov_w: u32,
-    min_ov_h: u32,
+    min_ov: Size,
 ) -> Vec<Candidate> {
-    let (bx0, bx1, by0, by1) = bounds;
-    let mut visited = Vec::<(i32, i32)>::new();
-    let mut out = Vec::new();
+    let mut coords = Vec::new();
     for &(sx, sy) in seeds {
-        let x0 = (sx - radius).max(bx0);
-        let x1 = (sx + radius).min(bx1);
-        let y0 = (sy - radius).max(by0);
-        let y1 = (sy + radius).min(by1);
+        let x0 = (sx - radius).max(bounds.min_x);
+        let x1 = (sx + radius).min(bounds.max_x);
+        let y0 = (sy - radius).max(bounds.min_y);
+        let y1 = (sy + radius).min(bounds.max_y);
         for dy in y0..=y1 {
             for dx in x0..=x1 {
-                if visited.contains(&(dx, dy)) {
-                    continue;
-                }
-                visited.push((dx, dy));
-                if let Some(score) = pair.zncc(dx, dy, min_ov_w, min_ov_h) {
-                    out.push(Candidate {
-                        dx,
-                        dy,
-                        score,
-                        dist2: dist2(dx, dy, expected),
-                    });
-                }
+                coords.push((dx, dy));
             }
+        }
+    }
+    coords.sort_unstable();
+    coords.dedup();
+    let mut out = Vec::with_capacity(coords.len());
+    for (dx, dy) in coords {
+        if let Some(score) = pair.zncc(dx, dy, min_ov.width, min_ov.height) {
+            out.push(Candidate {
+                dx,
+                dy,
+                score,
+                dist2: dist2(dx, dy, expected),
+            });
         }
     }
     out
@@ -654,14 +662,7 @@ fn top_distinct_peaks(
 }
 
 #[inline]
-fn overlap_rect(
-    w: i32,
-    h: i32,
-    dx: i32,
-    dy: i32,
-    min_ov_w: i32,
-    min_ov_h: i32,
-) -> Option<(usize, usize, usize, usize, usize, usize)> {
+fn overlap_rect(w: i32, h: i32, dx: i32, dy: i32, min_ov_w: i32, min_ov_h: i32) -> Option<Overlap> {
     let nx0 = (-dx).max(0);
     let ny0 = (-dy).max(0);
     let nx1 = (w - dx).min(w);
@@ -673,14 +674,14 @@ fn overlap_rect(
     }
     let px0 = nx0 + dx;
     let py0 = ny0 + dy;
-    Some((
-        px0 as usize,
-        py0 as usize,
-        nx0 as usize,
-        ny0 as usize,
-        ow as usize,
-        oh as usize,
-    ))
+    Some(Overlap {
+        px0: px0 as usize,
+        py0: py0 as usize,
+        nx0: nx0 as usize,
+        ny0: ny0 as usize,
+        w: ow as usize,
+        h: oh as usize,
+    })
 }
 
 #[inline]

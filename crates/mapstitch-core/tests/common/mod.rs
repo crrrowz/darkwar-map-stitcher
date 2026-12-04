@@ -69,7 +69,7 @@ impl SynthWorld {
                 let base_b = 96u8.wrapping_add(rng.next_u8() & 15);
                 let base_g = 110u8.wrapping_add(rng.next_u8() & 15);
                 let base_r = 100u8.wrapping_add(rng.next_u8() & 15);
-                for px in pixels.chunks_exact_mut(4) {
+                for px in pixels.as_chunks_mut::<4>().0 {
                     let d = (rng.next_range(5) as i32) - 2;
                     px[0] = (base_b as i32 + d).clamp(0, 255) as u8;
                     px[1] = (base_g as i32 + d).clamp(0, 255) as u8;

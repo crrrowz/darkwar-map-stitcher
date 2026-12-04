@@ -46,7 +46,12 @@ fn moving_patches_change_about_five_percent() {
     for y in 0..base.size().height {
         let r0 = base.row(y).expect("row");
         let r1 = moved.row(y).expect("row");
-        for (p0, p1) in r0.chunks_exact(4).zip(r1.chunks_exact(4)) {
+        for (p0, p1) in r0
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(r1.as_chunks::<4>().0.iter())
+        {
             if p0 != p1 {
                 changed += 1;
             }
