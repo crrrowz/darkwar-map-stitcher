@@ -3,7 +3,7 @@ mod common;
 use std::time::Instant;
 
 use common::{SynthWorld, WorldKind, add_moving_patches};
-use mapstitch_core::{Offset, Size, measure_offset};
+use mapstitch_core::{Error, Frame, Offset, Size, measure_offset, measure_offset_with_min_overlap};
 
 const VIEW: Size = Size::new(1600, 800);
 const WORLD: Size = Size::new(4000, 2200);
@@ -236,6 +236,53 @@ fn near_flat_reports_not_confident() {
         m
     );
     println!("near_flat_confident={} (score={:.4})", m.confident, m.score);
+}
+
+#[test]
+fn thin_edge_false_peak_is_rejected_by_25_percent_min_overlap() {
+    let world = SynthWorld::new(0x1234_5678, WORLD, WorldKind::Plain);
+    let prev = world.cut_view(ORIGIN_X, ORIGIN_Y, VIEW, 32);
+
+    // True offset has 40% overlap (640x800) with 5% moving noise so score < 1.0.
+    let truth = Offset::new(960, 0);
+    let raw_next = world.cut_view(ORIGIN_X + truth.dx as u32, ORIGIN_Y, VIEW, 32);
+    let noisy_next = add_moving_patches(&raw_next, 9001, 0.05);
+
+    // Plant an identical 180-px (11.25% width) strip on the left edge of `next` matching
+    // `prev`'s right edge at dx = 1420 (score = 1.0, above old 10% threshold, below 25%).
+    let strip_w = 180usize;
+    let src_x = VIEW.width as usize - strip_w;
+    let stride = VIEW.width as usize * Frame::BYTES_PER_PIXEL;
+    let mut pixels = Vec::with_capacity(stride * VIEW.height as usize);
+    for y in 0..VIEW.height {
+        let mut row = noisy_next.row(y).expect("next row").to_vec();
+        let prev_row = prev.row(y).expect("prev row");
+        row[..strip_w * 4].copy_from_slice(&prev_row[src_x * 4..]);
+        pixels.extend_from_slice(&row);
+    }
+    let next = Frame::new(VIEW, stride, pixels).expect("frame with thin false peak");
+
+    let expected = Offset::new(1180, 0);
+    let search = Size::new(560, 120);
+
+    let m = measure_offset(&prev, &next, expected, search).expect("match with 25% min overlap");
+    assert!(m.confident);
+    assert!(
+        (m.offset.dx - truth.dx).abs() <= 1 && (m.offset.dy - truth.dy).abs() <= 1,
+        "expected true offset {truth:?} (40% overlap), got {:?} (score={:.4})",
+        m.offset,
+        m.score
+    );
+
+    // Invalid min_overlap_fraction must return Error::Invalid.
+    assert!(matches!(
+        measure_offset_with_min_overlap(&prev, &next, expected, search, 0.0),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        measure_offset_with_min_overlap(&prev, &next, expected, search, 1.2),
+        Err(Error::Invalid(_))
+    ));
 }
 
 #[test]

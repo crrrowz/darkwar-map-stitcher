@@ -30,7 +30,9 @@ pub use error::{Error, Result};
 pub use frame::{Frame, GrayImage};
 pub use geometry::{Offset, Point, Rect, Size};
 pub use manifest::{Link, Manifest, TileEntry};
-pub use matching::{OffsetMatch, measure_offset};
+pub use matching::{
+    DEFAULT_MIN_OVERLAP_FRACTION, OffsetMatch, measure_offset, measure_offset_with_min_overlap,
+};
 pub use ports::{Clock, CoreEvent, Drag, EventSink, FrameSource, Pointer, TileId, TileStore};
 pub use preview::{PreviewImage, encode_preview};
 pub use pyramid::{
