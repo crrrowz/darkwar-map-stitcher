@@ -9,9 +9,9 @@ Finished cards are removed from this folder (they stay in git history).
 ## Order to the first full map
 
 ```
-now:            P2B (calibration, game finder)  ||  P4A (stitch + viewer, synthetic)   <- two agents in parallel
-after P2B:      owner captures frame pairs  ->  P1B (matcher on real frames)
-after P2B+P1B:  P3A (auto drag + snake + stop)  ->  owner runs L1  ->  first stitched map
+now:            owner checks P2B with the game + P4A viewer in Chrome, captures frame pairs
+then:           P1B (matcher on real frames)
+after P1B:      P3A (auto drag + snake + stop)  ->  owner runs L1  ->  first stitched map
 then:           phase 5 (L2 at scale, L1/L2 layers), phase 6 (polish)
 ```
 
@@ -19,10 +19,8 @@ then:           phase 5 (L2 at scale, L1/L2 layers), phase 6 (polish)
 
 | ID  | Card | Phase | Status |
 |-----|------|-------|--------|
-| P2B | [Calibration box + still frames + game finder (DarkWar.exe only, online/offline)](P2B-calibration-still-frame.md) | 2 | ready to send |
-| P4A | [Stitch solver + tile pyramid + offline viewer](P4A-stitch-pyramid-viewer.md) | 4 | ready to send (parallel with P2B; asks for an encoder + OpenSeadragon OK) |
-| P1B | [Offset matcher on real frames of the game](P1B-matcher-real-frames.md) | 1 | waits for P2B + the owner's frame pairs; carries P1A-REV-1, P1A-REV-2 |
-| P3A | [Automatic drag + snake path + edge detection + emergency stop](P3A-auto-drag-snake.md) | 3 | waits for P2B + P1B; carries P2A-REV-3 |
+| P1B | [Offset matcher on real frames of the game](P1B-matcher-real-frames.md) | 1 | waits for the owner's frame pairs; carries P1A-REV-1, P1A-REV-2, P4A-REV-1, P4A-REV-2 |
+| P3A | [Automatic drag + snake path + edge detection + emergency stop](P3A-auto-drag-snake.md) | 3 | waits for P1B; carries P2A-REV-3 |
 
 ## Planned (not written yet)
 
@@ -43,3 +41,5 @@ then:           phase 5 (L2 at scale, L1/L2 layers), phase 6 (polish)
 |-----|------|--------|
 | P1A | Offset matcher in the core (synthetic fixtures) | 2026-12-04, merge `27d34ee` (lead re-ran checks: max error 0 px, release 49.74 ms) |
 | P2A | Real window list + capture of the game window | 2026-12-04, merge `e18d755` (lead re-ran checks: 49 Rust + 12 UI tests; owner confirmed a correct capture of the real game). P2A-REV-1 (CRLF breaks `pnpm lint` in fresh worktrees) fixed by the lead with `.gitattributes`. |
+| P2B | Calibration box + still frames + game finder | 2026-12-04, merge `8737d3a` via `feat/p2b-p4a-unified` (lead re-ran: clippy clean, 77 Rust + 20 UI tests; owner's manual game check pending) |
+| P4A | Stitch solver + tile pyramid + offline viewer | 2026-12-04, same merge `8737d3a` (synthetic 6000x4000 end-to-end, 184 MiB, 6.45 s; owner's Chrome check pending) |
