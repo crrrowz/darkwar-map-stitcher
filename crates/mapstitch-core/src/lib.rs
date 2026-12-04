@@ -4,6 +4,7 @@
 //! `mapstitch-win`; the Tauri shell builds [`Capturer`] / [`Stitcher`] with them.
 #![forbid(unsafe_code)]
 
+pub mod bmp;
 pub mod capture;
 pub mod error;
 pub mod frame;
@@ -14,6 +15,7 @@ pub mod settings;
 pub mod stitch;
 pub mod window;
 
+pub use bmp::encode_bmp;
 pub use capture::{CaptureSummary, Capturer, Ports};
 pub use error::{Error, Result};
 pub use frame::{Frame, GrayImage};
