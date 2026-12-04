@@ -241,6 +241,50 @@ fn near_flat_reports_not_confident() {
 }
 
 #[test]
+fn mostly_flat_ground_with_ambiguous_sparse_features_is_not_confident() {
+    let world = SynthWorld::new(0xE0E0_9999, WORLD, WorldKind::NearFlat);
+    let mut prev_px = Vec::with_capacity(VIEW.width as usize * VIEW.height as usize * 4);
+    let base_prev = world.cut_view(ORIGIN_X, ORIGIN_Y, VIEW, 0);
+    for y in 0..VIEW.height {
+        prev_px.extend_from_slice(base_prev.row(y).unwrap());
+    }
+    let mut next_px = Vec::with_capacity(VIEW.width as usize * VIEW.height as usize * 4);
+    let base_next = world.cut_view(ORIGIN_X + 200, ORIGIN_Y, VIEW, 0);
+    for y in 0..VIEW.height {
+        next_px.extend_from_slice(base_next.row(y).unwrap());
+    }
+
+    // Stamp two identical 36x36 features in a flat region so two shifts produce competing peaks
+    // while > 90% of the overlap stays flat ground.
+    let stamp = |buf: &mut [u8], sx: usize, sy: usize| {
+        for dy in 0..36usize {
+            for dx in 0..36usize {
+                let off = ((sy + dy) * VIEW.width as usize + (sx + dx)) * 4;
+                let v = ((dx * 19 + dy * 31) & 0xFF) as u8;
+                buf[off] = v;
+                buf[off + 1] = 255u8.wrapping_sub(v);
+                buf[off + 2] = (dx as u8).wrapping_mul(7);
+                buf[off + 3] = 255;
+            }
+        }
+    };
+    stamp(&mut prev_px, 600, 380);
+    stamp(&mut prev_px, 740, 380);
+    stamp(&mut next_px, 400, 380);
+    stamp(&mut next_px, 540, 380);
+
+    let stride = VIEW.width as usize * 4;
+    let prev = Frame::new(VIEW, stride, prev_px).unwrap();
+    let next = Frame::new(VIEW, stride, next_px).unwrap();
+    let m = measure_offset(&prev, &next, Offset::new(160, 0), Size::new(400, 120))
+        .expect("mostly flat returns Ok");
+    assert!(
+        !m.confident,
+        "mostly flat / ambiguous peaks must be unconfident, got {m:?}"
+    );
+}
+
+#[test]
 fn thin_edge_false_peak_is_rejected_by_25_percent_min_overlap() {
     let world = SynthWorld::new(0x1234_5678, WORLD, WorldKind::Plain);
     let prev = world.cut_view(ORIGIN_X, ORIGIN_Y, VIEW, 32);
@@ -350,4 +394,66 @@ fn real_l2_long_pair_fixture_within_1px() {
         m.offset,
         rev.offset
     );
+}
+
+#[test]
+fn real_rectified_pair_aligns_at_top_center_and_bottom() {
+    use mapstitch_core::Perspective;
+
+    let raw_a = decode_bmp(include_bytes!("fixtures/rect_l2_a.bmp")).expect("decode rect_l2_a");
+    let raw_b = decode_bmp(include_bytes!("fixtures/rect_l2_b.bmp")).expect("decode rect_l2_b");
+
+    let full_persp = Perspective::from_params(Size::new(611, 862), 1.822514e-4, -3.097067e-7, 0.0)
+        .expect("valid L2 perspective");
+    let sub_persp = full_persp.for_subcrop(110, 100);
+    let rect_a = sub_persp.rectify(&raw_a).expect("rectify a");
+    let rect_b = sub_persp.rectify(&raw_b).expect("rectify b");
+
+    let whole = measure_offset(&rect_a, &rect_b, Offset::new(0, 130), Size::new(60, 80))
+        .expect("whole rectified match");
+    assert!(
+        whole.confident,
+        "whole rectified match must be confident: {whole:?}"
+    );
+
+    let slice_band = |frame: &Frame, y0: u32, h: u32| -> Frame {
+        let w = frame.size().width;
+        let stride = w as usize * Frame::BYTES_PER_PIXEL;
+        let mut px = Vec::with_capacity(stride * h as usize);
+        for y in y0..(y0 + h) {
+            px.extend_from_slice(&frame.row(y).expect("band row")[..stride]);
+        }
+        Frame::new(Size::new(w, h), stride, px).expect("band frame")
+    };
+
+    let band_h = 96u32;
+    let ov_h = rect_b
+        .size()
+        .height
+        .saturating_sub(whole.offset.dy.max(0) as u32);
+    assert!(ov_h >= band_h * 2 + 40, "unexpected small overlap {ov_h}");
+    let top_b_y = 0u32;
+    let mid_b_y = (ov_h - band_h) / 2;
+    let bot_b_y = ov_h - band_h;
+
+    for (label, by) in [("top", top_b_y), ("center", mid_b_y), ("bottom", bot_b_y)] {
+        let ay = (by as i32 + whole.offset.dy) as u32;
+        let ba = slice_band(&rect_a, ay, band_h);
+        let bb = slice_band(&rect_b, by, band_h);
+        let m = measure_offset(&ba, &bb, Offset::new(whole.offset.dx, 0), Size::new(40, 40))
+            .expect("band match");
+        assert!(
+            m.confident,
+            "{label} band not confident: {m:?} (whole={whole:?})"
+        );
+        let err_x = (m.offset.dx - whole.offset.dx).abs();
+        let err_y = m.offset.dy.abs();
+        assert!(
+            err_x <= 1 && err_y <= 1,
+            "{label} band drifted from whole {:?}: got {:?} (score={:.4})",
+            whole.offset,
+            m.offset,
+            m.score
+        );
+    }
 }

@@ -348,6 +348,12 @@ input:focus-visible {
   gap: 0.2rem;
 }
 
+.perspective-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1rem;
+}
+
 .game-status-line {
   display: flex;
   align-items: center;

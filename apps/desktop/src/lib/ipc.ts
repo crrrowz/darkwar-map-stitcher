@@ -45,6 +45,25 @@ export interface Calibration {
   crop: Rect;
 }
 
+export interface Perspective {
+  centerX: number;
+  centerY: number;
+  tiltY: number;
+  tiltX: number;
+  shearX: number;
+}
+
+export interface SavedPerspective {
+  level: ZoomLevel;
+  clientSize: Size;
+  cropSize: Size;
+  perspective: Perspective;
+  measuredAt: string;
+  recordingFolder: string;
+  rmsAfterPx: number;
+  maxAfterPx: number;
+}
+
 export interface AppSettings {
   gameProcessName: string;
   testFrameLevel?: ZoomLevel;
@@ -128,6 +147,13 @@ export const ipc = {
     platform.invoke<Calibration | null>("load_calibration", {
       windowTitle,
       level,
+    }),
+  fitPerspective: (folder: string, level: ZoomLevel) =>
+    platform.invoke<SavedPerspective>("fit_perspective", { folder, level }),
+  loadPerspective: (level: ZoomLevel, clientSize?: Size) =>
+    platform.invoke<SavedPerspective | null>("load_perspective", {
+      level,
+      clientSize,
     }),
   startCapture: (input: StartCaptureInput) =>
     platform.invoke<CaptureSummary>("start_capture", { input }),

@@ -6,12 +6,14 @@ use std::sync::{Arc, Mutex};
 
 use mapstitch_core::{
     AppConfig, Calibration, CaptureSettings, CaptureSummary, Capturer, Error, FrameSource,
-    RecordOptions, Rect, Size, StillOptions, StitchSummary, Stitcher, WindowInfo, ZoomLevel,
-    encode_bmp, encode_preview, record_frames, wait_for_still,
+    RecordOptions, Rect, SavedPerspective, Size, StillOptions, StitchSummary, Stitcher, WindowInfo,
+    ZoomLevel, encode_bmp, encode_preview, fit_perspective_from_frames, record_frames,
+    wait_for_still,
 };
 use mapstitch_win::{
     DiskTileStore, SystemClock, ViewerConfig, ViewerLayer, WinFrameSource, decode_manifest_json,
-    install_viewer, open_in_browser, validate_capture_id,
+    install_viewer, load_recording_frames, open_in_browser, resolve_recording_folder,
+    validate_capture_id,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -244,6 +246,71 @@ pub fn load_calibration(
 ) -> CmdResult<Option<Calibration>> {
     let config = load_app_config(&app)?;
     Ok(config.find_calibration(&window_title, level))
+}
+
+#[tauri::command]
+pub async fn fit_perspective(
+    app: AppHandle,
+    folder: String,
+    level: ZoomLevel,
+) -> CmdResult<SavedPerspective> {
+    tauri::async_runtime::spawn_blocking(move || fit_perspective_sync(&app, folder, level))
+        .await
+        .map_err(|e| CommandError {
+            code: "port",
+            message: format!("fit perspective task failed: {e}"),
+        })?
+}
+
+fn fit_perspective_sync(
+    app: &AppHandle,
+    folder: String,
+    level: ZoomLevel,
+) -> CmdResult<SavedPerspective> {
+    let recordings_root = paths::recordings_dir();
+    let folder_path = resolve_recording_folder(&recordings_root, &folder)?;
+    let frames = load_recording_frames(&folder_path)?;
+    let crop_size = frames[0].size();
+    let fit = fit_perspective_from_frames(&frames)?;
+
+    let mut config = load_app_config(app)?;
+    let client_size = config
+        .calibrations
+        .iter()
+        .rev()
+        .find(|c| c.calibration.level == level && c.calibration.crop.size == crop_size)
+        .map(|c| c.calibration.client_size)
+        .unwrap_or(crop_size);
+
+    let recording_folder = folder_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(str::to_string)
+        .unwrap_or(folder);
+
+    let saved = SavedPerspective {
+        level,
+        client_size,
+        crop_size,
+        perspective: fit.perspective,
+        measured_at: mapstitch_win::local_timestamp_compact(),
+        recording_folder,
+        rms_after_px: fit.rms_after_px,
+        max_after_px: fit.max_after_px,
+    };
+    config.upsert_perspective(saved.clone())?;
+    save_app_config(app, &config)?;
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn load_perspective(
+    app: AppHandle,
+    level: ZoomLevel,
+    client_size: Option<Size>,
+) -> CmdResult<Option<SavedPerspective>> {
+    let config = load_app_config(&app)?;
+    Ok(config.find_perspective(level, client_size).cloned())
 }
 
 /// Holds the active background frame-recorder session, if one is running.

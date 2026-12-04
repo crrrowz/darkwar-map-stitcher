@@ -13,6 +13,7 @@ pub mod frame;
 pub mod geometry;
 pub mod manifest;
 pub mod matching;
+pub mod perspective;
 pub mod ports;
 pub mod preview;
 pub mod pyramid;
@@ -25,7 +26,9 @@ pub mod window;
 
 pub use base64::encode_base64;
 pub use bmp::{decode_bmp, encode_bmp};
-pub use calibration::{AppConfig, Calibration, DEFAULT_GAME_PROCESS, SavedCalibration};
+pub use calibration::{
+    AppConfig, Calibration, DEFAULT_GAME_PROCESS, SavedCalibration, SavedPerspective,
+};
 pub use capture::{CaptureSummary, Capturer, Ports};
 pub use error::{Error, Result};
 pub use frame::{Frame, GrayImage};
@@ -34,6 +37,7 @@ pub use manifest::{Link, Manifest, TileEntry};
 pub use matching::{
     DEFAULT_MIN_OVERLAP_FRACTION, OffsetMatch, measure_offset, measure_offset_with_min_overlap,
 };
+pub use perspective::{Perspective, PerspectiveFit, PointF, fit_perspective_from_frames};
 pub use ports::{
     Clock, CoreEvent, Drag, EventSink, FrameSource, Pointer, RecordingStopReason, TileId, TileStore,
 };

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::geometry::{Rect, Size};
+use crate::perspective::Perspective;
 use crate::settings::{CaptureSettings, ZoomLevel};
 
 /// Saved clean map region for one game window size and zoom level.
@@ -62,8 +63,22 @@ pub struct SavedCalibration {
     pub calibration: Calibration,
 }
 
+/// Saved camera perspective for one zoom level and game window client size.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedPerspective {
+    pub level: ZoomLevel,
+    pub client_size: Size,
+    pub crop_size: Size,
+    pub perspective: Perspective,
+    pub measured_at: String,
+    pub recording_folder: String,
+    pub rms_after_px: f64,
+    pub max_after_px: f64,
+}
+
 /// Persistent app configuration and per-window/level calibrations stored in `calibration.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
     #[serde(default = "default_game_process")]
@@ -72,6 +87,8 @@ pub struct AppConfig {
     pub test_frame_level: Option<ZoomLevel>,
     #[serde(default)]
     pub calibrations: Vec<SavedCalibration>,
+    #[serde(default)]
+    pub perspectives: Vec<SavedPerspective>,
 }
 
 impl Default for AppConfig {
@@ -80,6 +97,7 @@ impl Default for AppConfig {
             game_process_name: default_game_process(),
             test_frame_level: None,
             calibrations: Vec::new(),
+            perspectives: Vec::new(),
         }
     }
 }
@@ -149,6 +167,32 @@ impl AppConfig {
         client_size: Size,
     ) -> Option<Calibration> {
         self.find_fitting_calibration(window_title, level, client_size)
+    }
+
+    /// Validates and saves (or replaces) the measured perspective for `(level, client_size)`.
+    pub fn upsert_perspective(&mut self, entry: SavedPerspective) -> Result<()> {
+        entry.perspective.validate_for_size(entry.crop_size)?;
+        self.perspectives
+            .retain(|p| !(p.level == entry.level && p.client_size == entry.client_size));
+        self.perspectives.push(entry);
+        Ok(())
+    }
+
+    /// Finds the saved perspective for `level` and optional `client_size` (falls back to the
+    /// latest entry for `level` when `client_size` is `None`).
+    pub fn find_perspective(
+        &self,
+        level: ZoomLevel,
+        client_size: Option<Size>,
+    ) -> Option<&SavedPerspective> {
+        match client_size {
+            Some(size) => self
+                .perspectives
+                .iter()
+                .rev()
+                .find(|p| p.level == level && p.client_size == size),
+            None => self.perspectives.iter().rev().find(|p| p.level == level),
+        }
     }
 }
 
@@ -311,6 +355,54 @@ mod tests {
         assert_eq!(
             cfg.calibration_for_test_frame("DarkWar", ZoomLevel::L2, size),
             Some(l2)
+        );
+    }
+
+    #[test]
+    fn app_config_perspective_round_trip_and_upsert_by_level_and_client_size() {
+        let mut cfg = AppConfig::default();
+        let client = Size::new(900, 979);
+        let crop = Size::new(611, 862);
+        let p1 = Perspective::from_params(crop, 1.8e-4, 0.0, 0.0).unwrap();
+        let p2 = Perspective::from_params(crop, 1.9e-4, -1.0e-6, 0.0).unwrap();
+
+        cfg.upsert_perspective(SavedPerspective {
+            level: ZoomLevel::L2,
+            client_size: client,
+            crop_size: crop,
+            perspective: p1,
+            measured_at: "20261204-153948".into(),
+            recording_folder: "20261204-153948_L2".into(),
+            rms_after_px: 0.48,
+            max_after_px: 1.47,
+        })
+        .expect("insert L2");
+        cfg.upsert_perspective(SavedPerspective {
+            level: ZoomLevel::L2,
+            client_size: client,
+            crop_size: crop,
+            perspective: p2,
+            measured_at: "20261204-154000".into(),
+            recording_folder: "20261204-154000_L2".into(),
+            rms_after_px: 0.45,
+            max_after_px: 1.40,
+        })
+        .expect("replace same level + client_size");
+        assert_eq!(cfg.perspectives.len(), 1);
+
+        let json = serde_json::to_string_pretty(&cfg).expect("serialize");
+        let loaded: AppConfig = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(loaded, cfg);
+        assert_eq!(
+            loaded
+                .find_perspective(ZoomLevel::L2, Some(client))
+                .map(|s| s.perspective),
+            Some(p2)
+        );
+        assert_eq!(loaded.find_perspective(ZoomLevel::L1, Some(client)), None);
+        assert_eq!(
+            loaded.find_perspective(ZoomLevel::L2, Some(Size::new(800, 900))),
+            None
         );
     }
 }

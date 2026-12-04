@@ -234,3 +234,74 @@ fn newest_tile_wins_and_lower_level_is_2x_box_downscale() {
         &[80, 100, 120, 255]
     );
 }
+
+#[test]
+fn nearest_tile_center_places_seam_on_midline_and_skips_transparent_corners() {
+    let mut store = FakeStore::new();
+    let solid_a = [10u8, 20, 30, 255].repeat(128 * 128);
+    let tile_a = Frame::new(Size::new(128, 128), 128 * 4, solid_a).unwrap();
+
+    // Tile B has a transparent corner patch at x=56..64, y=0..8 (closer to B's centre than A's),
+    // which must fall back to opaque tile A rather than writing black alpha=0.
+    let mut px_b = [200u8, 100, 50, 255].repeat(128 * 128);
+    for y in 0..8usize {
+        for x in 56..64usize {
+            let off = (y * 128 + x) * 4;
+            px_b[off] = 0;
+            px_b[off + 1] = 0;
+            px_b[off + 2] = 0;
+            px_b[off + 3] = 0;
+        }
+    }
+    let tile_b = Frame::new(Size::new(128, 128), 128 * 4, px_b).unwrap();
+
+    let id_a = TileId { row: 0, col: 0 };
+    let id_b = TileId { row: 0, col: 1 };
+    store.write_tile(id_a, &tile_a).unwrap();
+    store.write_tile(id_b, &tile_b).unwrap();
+
+    let mut positions = HashMap::new();
+    positions.insert(id_a, Point::new(0, 0));
+    positions.insert(id_b, Point::new(64, 0));
+    let manifest = Manifest {
+        level: ZoomLevel::L1,
+        crop_size: Size::new(128, 128),
+        tiles: vec![
+            TileEntry {
+                id: id_a,
+                file: "tiles/a.bmp".into(),
+            },
+            TileEntry {
+                id: id_b,
+                file: "tiles/b.bmp".into(),
+            },
+        ],
+    };
+
+    let events = RecordingEvents(std::sync::Mutex::new(Vec::new()));
+    let report = write_pyramid(&manifest, &positions, &mut store, &events).unwrap();
+    let top_level = report.levels - 1; // 192x128 canvas -> 1 top tile (0,0) of 192x128
+    let out = store.pyramid.get(&(top_level, 0, 0)).unwrap();
+
+    // Centres are x=64 (A) and x=128 (B); midline is x=96.
+    // Overlap starts at x=64. Along y=64, pixels left of 95 must come from A, right of 97 from B.
+    let row64 = out.row(64).unwrap();
+    assert_eq!(
+        &row64[80 * 4..80 * 4 + 4],
+        &[10, 20, 30, 255],
+        "x=80 is closer to A's centre (64) than B's (128)"
+    );
+    assert_eq!(
+        &row64[110 * 4..110 * 4 + 4],
+        &[200, 100, 50, 255],
+        "x=110 is closer to B's centre (128) than A's (64)"
+    );
+
+    // At global x=120, y=4, B is closer but has alpha=0 -> must preserve A's colour.
+    let row4 = out.row(4).unwrap();
+    assert_eq!(
+        &row4[120 * 4..120 * 4 + 4],
+        &[10, 20, 30, 255],
+        "transparent pixel in B must not overwrite opaque tile A"
+    );
+}

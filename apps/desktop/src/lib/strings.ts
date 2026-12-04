@@ -39,6 +39,13 @@ const en = {
   recordingFinishedError:
     "Recording stopped on error — {frames} frames in {folder}",
   recordNeedsCalibration: "Calibrate {level} before recording.",
+  perspectiveStatus: "Perspective ({level}): {state}",
+  perspectiveMeasured: "measured",
+  perspectiveNotMeasured: "not measured",
+  measurePerspective: "Measure perspective from this recording",
+  measuringPerspective: "Measuring perspective…",
+  measuredPerspectiveResult:
+    "Measured {level} perspective (RMS {rms} px, max {max} px).",
   testLevelLabel: "Zoom level",
   testLevelShortL1: "L1",
   testLevelShortL2: "L2",
@@ -108,6 +115,13 @@ const ar: Record<StringKey, string> = {
     "توقف التسجيل (أُغلقت نافذة اللعبة) — {frames} إطار في {folder}",
   recordingFinishedError: "توقف التسجيل بسبب خطأ — {frames} إطار في {folder}",
   recordNeedsCalibration: "قم بمعايرة {level} قبل التسجيل.",
+  perspectiveStatus: "المنظور ({level}): {state}",
+  perspectiveMeasured: "مقاس",
+  perspectiveNotMeasured: "غير مقاس",
+  measurePerspective: "قياس المنظور من هذا التسجيل",
+  measuringPerspective: "جارٍ قياس المنظور…",
+  measuredPerspectiveResult:
+    "تم قياس منظور {level} (المتوسط الجذري {rms} بكسل، الأقصى {max} بكسل).",
   testLevelLabel: "مستوى التكبير",
   testLevelShortL1: "L1",
   testLevelShortL2: "L2",

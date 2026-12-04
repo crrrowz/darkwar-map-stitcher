@@ -107,6 +107,34 @@ export function resetMockState() {
   mockGameProcessName = "DarkWar.exe";
   mockTestFrameLevel = null;
   mockCalibrations.clear();
+  mockPerspectives.clear();
+}
+
+const mockPerspectives = new Map<
+  string,
+  {
+    level: string;
+    clientSize: { width: number; height: number };
+    cropSize: { width: number; height: number };
+    perspective: {
+      centerX: number;
+      centerY: number;
+      tiltY: number;
+      tiltX: number;
+      shearX: number;
+    };
+    measuredAt: string;
+    recordingFolder: string;
+    rmsAfterPx: number;
+    maxAfterPx: number;
+  }
+>();
+
+function perspKey(
+  level: string,
+  clientSize: { width: number; height: number },
+): string {
+  return `${level}::${clientSize.width}x${clientSize.height}`;
 }
 
 const mockCalibrations = new Map<
@@ -247,6 +275,53 @@ const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
     const title = typeof args?.windowTitle === "string" ? args.windowTitle : "";
     const level = typeof args?.level === "string" ? args.level : "";
     return mockCalibrations.get(calKey(title, level)) ?? null;
+  },
+  fit_perspective: (args) => {
+    const folder = typeof args?.folder === "string" ? args.folder.trim() : "";
+    const level: "L1" | "L2" = args?.level === "L1" ? "L1" : "L2";
+    if (
+      !folder ||
+      folder.includes("..") ||
+      folder.startsWith("/") ||
+      folder.startsWith("\\")
+    ) {
+      throw { code: "invalid", message: `mock: invalid folder ${folder}` };
+    }
+    const matchingCal = [...mockCalibrations.values()]
+      .reverse()
+      .find((c) => c.level === level);
+    const clientSize = matchingCal?.clientSize ?? { width: 900, height: 979 };
+    const cropSize = matchingCal?.crop.size ?? { width: 611, height: 862 };
+    const saved = {
+      level,
+      clientSize,
+      cropSize,
+      perspective: {
+        centerX: cropSize.width * 0.5,
+        centerY: cropSize.height * 0.5,
+        tiltY: 1.82e-4,
+        tiltX: -1.5e-6,
+        shearX: 0,
+      },
+      measuredAt: "20261204-120500",
+      recordingFolder: folder,
+      rmsAfterPx: 0.48,
+      maxAfterPx: 1.45,
+    };
+    mockPerspectives.set(perspKey(level, clientSize), saved);
+    return saved;
+  },
+  load_perspective: (args) => {
+    const level = typeof args?.level === "string" ? args.level : "";
+    const clientSize = args?.clientSize as
+      { width: number; height: number } | undefined;
+    if (clientSize) {
+      return mockPerspectives.get(perspKey(level, clientSize)) ?? null;
+    }
+    return (
+      [...mockPerspectives.values()].reverse().find((p) => p.level === level) ??
+      null
+    );
   },
   start_recording: (args) => {
     if (mockRecording) {

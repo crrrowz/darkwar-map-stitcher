@@ -14,12 +14,14 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 mod capture;
 mod disk_store;
 mod manifest_json;
+mod recording;
 mod shell;
 mod viewer;
 mod window_list;
 
 pub use disk_store::DiskTileStore;
 pub use manifest_json::{CaptureManifest, decode_manifest_json, encode_manifest_json};
+pub use recording::{load_recording_frames, resolve_recording_folder};
 pub use shell::{open_in_browser, validate_capture_id};
 pub use viewer::{ViewerConfig, ViewerLayer, install_viewer};
 
