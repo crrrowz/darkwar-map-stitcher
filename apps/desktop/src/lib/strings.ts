@@ -15,6 +15,8 @@ const en = {
   saveTestFrame: "Save test frame",
   savingTestFrame: "Saving test frame…",
   savedTestFrame: "Saved {w} × {h} px frame to {path}",
+  savedTestFrameStill:
+    "Saved {w} × {h} px frame (settled in {ms} ms) to {path}",
   selected: "Selected: {title}",
   calibrationLater: "Calibration is not built yet (phase 2).",
   calibrateTitle: "Calibrate map area",
@@ -56,6 +58,8 @@ const ar: Record<StringKey, string> = {
   saveTestFrame: "حفظ إطار تجريبي",
   savingTestFrame: "جارٍ حفظ الإطار التجريبي…",
   savedTestFrame: "تم حفظ إطار بحجم {w} × {h} بكسل في {path}",
+  savedTestFrameStill:
+    "تم حفظ إطار بحجم {w} × {h} بكسل (استقر خلال {ms} مللي ثانية) في {path}",
   selected: "المختارة: {title}",
   calibrationLater: "المعايرة غير جاهزة بعد (المرحلة 2).",
   calibrateTitle: "معايرة منطقة الخريطة",

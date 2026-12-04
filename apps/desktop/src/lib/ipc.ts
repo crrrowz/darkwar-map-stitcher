@@ -67,6 +67,7 @@ export interface TestFrameResult {
   path: string;
   width: number;
   height: number;
+  waitedMs: number | null;
 }
 
 export interface PreviewResult {

@@ -25,6 +25,7 @@ describe("ipc on the mock platform", () => {
       path: expect.stringMatching(/\.bmp$/),
       width: windows[0].clientSize.width,
       height: windows[0].clientSize.height,
+      waitedMs: null,
     });
 
     const err = await ipc.saveTestFrame("0xDEAD").then(
@@ -52,6 +53,14 @@ describe("ipc on the mock platform", () => {
       crop,
     });
     expect(await ipc.loadCalibration(windows[0].title, "L1")).toBeNull();
+
+    const cropped = await ipc.saveTestFrame(windows[0].id);
+    expect(cropped).toEqual({
+      path: expect.stringMatching(/\.bmp$/),
+      width: crop.size.width,
+      height: crop.size.height,
+      waitedMs: 100,
+    });
   });
 
   it("rejects unbuilt commands with a not_implemented CommandError", async () => {

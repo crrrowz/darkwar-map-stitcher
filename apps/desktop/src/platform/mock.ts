@@ -82,10 +82,18 @@ const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
     if (!win) {
       throw { code: "invalid", message: `mock: unknown window ${id}` };
     }
+    const cal =
+      mockCalibrations.get(calKey(win.title, "L2")) ??
+      mockCalibrations.get(calKey(win.title, "L1"));
+    const fits =
+      cal &&
+      cal.clientSize.width === win.clientSize.width &&
+      cal.clientSize.height === win.clientSize.height;
     return {
       path: "output/debug/mock-20261204-120000.bmp",
-      width: win.clientSize.width,
-      height: win.clientSize.height,
+      width: fits ? cal.crop.size.width : win.clientSize.width,
+      height: fits ? cal.crop.size.height : win.clientSize.height,
+      waitedMs: fits ? 100 : null,
     };
   },
   capture_preview: (args) => {

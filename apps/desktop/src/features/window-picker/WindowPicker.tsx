@@ -123,11 +123,18 @@ export function WindowPicker({ onCalibrate }: WindowPickerProps) {
           )}
           {saveTest.state === "saved" && (
             <span className="muted path-note" role="status">
-              {t("savedTestFrame", {
-                w: saveTest.result.width,
-                h: saveTest.result.height,
-                path: saveTest.result.path,
-              })}
+              {saveTest.result.waitedMs !== null
+                ? t("savedTestFrameStill", {
+                    w: saveTest.result.width,
+                    h: saveTest.result.height,
+                    ms: saveTest.result.waitedMs,
+                    path: saveTest.result.path,
+                  })
+                : t("savedTestFrame", {
+                    w: saveTest.result.width,
+                    h: saveTest.result.height,
+                    path: saveTest.result.path,
+                  })}
             </span>
           )}
           {saveTest.state === "error" && (

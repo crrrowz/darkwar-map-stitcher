@@ -3,9 +3,9 @@
 
 use mapstitch_core::{
     AppConfig, Calibration, CaptureSettings, CaptureSummary, Capturer, Error, FrameSource, Rect,
-    Size, WindowInfo, ZoomLevel, encode_bmp, encode_preview,
+    Size, StillOptions, WindowInfo, ZoomLevel, encode_bmp, encode_preview, wait_for_still,
 };
-use mapstitch_win::WinFrameSource;
+use mapstitch_win::{SystemClock, WinFrameSource};
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
@@ -40,11 +40,12 @@ pub struct TestFrameResult {
     path: String,
     width: u32,
     height: u32,
+    waited_ms: Option<u64>,
 }
 
 #[tauri::command]
-pub async fn save_test_frame(window_id: String) -> CmdResult<TestFrameResult> {
-    tauri::async_runtime::spawn_blocking(move || save_test_frame_sync(window_id))
+pub async fn save_test_frame(app: AppHandle, window_id: String) -> CmdResult<TestFrameResult> {
+    tauri::async_runtime::spawn_blocking(move || save_test_frame_sync(&app, window_id))
         .await
         .map_err(|e| CommandError {
             code: "port",
@@ -52,11 +53,25 @@ pub async fn save_test_frame(window_id: String) -> CmdResult<TestFrameResult> {
         })?
 }
 
-fn save_test_frame_sync(window_id: String) -> CmdResult<TestFrameResult> {
-    let mut source = WinFrameSource { window_id };
+fn save_test_frame_sync(app: &AppHandle, window_id: String) -> CmdResult<TestFrameResult> {
+    let mut source = WinFrameSource {
+        window_id: window_id.clone(),
+    };
     let client_size = source.client_size()?;
-    let region = Rect::new(0, 0, client_size.width, client_size.height);
-    let frame = source.grab(region)?;
+    let window_title = mapstitch_win::window_title(&window_id)?;
+    let config = load_app_config(app)?;
+    let fitting = config
+        .find_fitting_calibration(&window_title, ZoomLevel::L2, client_size)
+        .or_else(|| config.find_fitting_calibration(&window_title, ZoomLevel::L1, client_size));
+
+    let (frame, waited_ms) = if let Some(cal) = fitting {
+        let clock = SystemClock::new();
+        let still = wait_for_still(&mut source, cal.crop, &clock, StillOptions::default())?;
+        (still.frame, Some(still.waited_ms))
+    } else {
+        let region = Rect::new(0, 0, client_size.width, client_size.height);
+        (source.grab(region)?, None)
+    };
     let bmp_bytes = encode_bmp(&frame);
 
     let debug_dir = paths::output_dir().join("debug");
@@ -71,6 +86,7 @@ fn save_test_frame_sync(window_id: String) -> CmdResult<TestFrameResult> {
         path: file_path.display().to_string(),
         width: frame.size().width,
         height: frame.size().height,
+        waited_ms,
     })
 }
 
