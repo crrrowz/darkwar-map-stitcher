@@ -10,7 +10,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mapstitch_core::{
-    Frame, Offset, OffsetMatch, Size, decode_bmp, encode_bmp, frame_difference, measure_offset,
+    Frame, Offset, OffsetMatch, Size, decode_bmp, encode_bmp, fit_perspective_from_frames,
+    frame_difference, measure_offset,
 };
 
 const STILL_THRESHOLD: f32 = 1.5;
@@ -488,4 +489,42 @@ fn real_recordings() {
         hard_failures.len(),
         hard_failures.join("\n")
     );
+}
+
+#[test]
+#[ignore = "fits Perspective on the owner's main L1 and L2 recordings"]
+fn fit_real_perspective() {
+    for set_name in ["20261204-153948_L2", "20261204-153802_L1"] {
+        let Some((name, path)) = resolve_recording_dir(set_name) else {
+            println!("SKIPPED {set_name}: not found");
+            continue;
+        };
+        let frames: Vec<Frame> = load_frames(&path).into_iter().map(|(_, f)| f).collect();
+        let fit = fit_perspective_from_frames(&frames).expect("fit real perspective");
+        println!(
+            "FIT {name}: center=({:.2}, {:.2}), tilt_y={:.6e}, tilt_x={:.6e}, shear_x={:.6e}, horizon_px={:?}, pairs={}, blocks={}, rms_before={:.3} px, max_before={:.3} px, rms_after={:.3} px, max_after={:.3} px",
+            fit.perspective.center_x,
+            fit.perspective.center_y,
+            fit.perspective.tilt_y,
+            fit.perspective.tilt_x,
+            fit.perspective.shear_x,
+            fit.perspective.horizon_offset_px(),
+            fit.pairs_used,
+            fit.blocks_used,
+            fit.rms_before_px,
+            fit.max_before_px,
+            fit.rms_after_px,
+            fit.max_after_px,
+        );
+        assert!(
+            fit.rms_after_px <= 1.5,
+            "{name}: rms_after {:.3} > 1.5",
+            fit.rms_after_px
+        );
+        assert!(
+            fit.max_after_px <= 2.0,
+            "{name}: max_after {:.3} > 2.0",
+            fit.max_after_px
+        );
+    }
 }

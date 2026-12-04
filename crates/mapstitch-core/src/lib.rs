@@ -35,7 +35,7 @@ pub use manifest::{Link, Manifest, TileEntry};
 pub use matching::{
     DEFAULT_MIN_OVERLAP_FRACTION, OffsetMatch, measure_offset, measure_offset_with_min_overlap,
 };
-pub use perspective::{Perspective, PointF};
+pub use perspective::{Perspective, PerspectiveFit, PointF, fit_perspective_from_frames};
 pub use ports::{
     Clock, CoreEvent, Drag, EventSink, FrameSource, Pointer, RecordingStopReason, TileId, TileStore,
 };

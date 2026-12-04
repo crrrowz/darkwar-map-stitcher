@@ -325,7 +325,7 @@ struct Overlap {
 
 /// Extracts zero-centered local high-pass detail (`128 + 2 * (gray - local_mean)`)
 /// so smooth vignette/lighting shading across sparse terrain cancels out.
-fn local_high_pass_pixels(gray: &GrayImage, radius: usize) -> Vec<u8> {
+pub(crate) fn local_high_pass_pixels(gray: &GrayImage, radius: usize) -> Vec<u8> {
     let w = gray.size().width as usize;
     let h = gray.size().height as usize;
     let px = gray.pixels();
@@ -373,7 +373,7 @@ fn edge_energy_image(size: Size, hp_px: &[u8]) -> GrayImage {
 
 /// Suppresses stationary UI banners/badges (e.g. notification strips fixed at pixel y while
 /// the rest of the map moved). Leaves everything intact if most textured blocks match at (0, 0).
-fn suppress_stationary_overlays(
+pub(crate) fn suppress_stationary_overlays(
     p_hp: &mut [u8],
     n_hp: &mut [u8],
     p_gray: &mut [u8],
@@ -901,7 +901,7 @@ fn eval_block_grid(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn edge_centroid_in_block(
+pub(crate) fn edge_centroid_in_block(
     p_hp: &GrayImage,
     mpx: usize,
     mpy: usize,
@@ -1083,7 +1083,13 @@ fn solve_4x4(mut a: [[f64; 4]; 4], mut b: [f64; 4]) -> Option<[f64; 4]> {
     Some(b)
 }
 
-fn patch_stats(img: &GrayImage, x0: usize, y0: usize, bw: usize, bh: usize) -> (f64, f64) {
+pub(crate) fn patch_stats(
+    img: &GrayImage,
+    x0: usize,
+    y0: usize,
+    bw: usize,
+    bh: usize,
+) -> (f64, f64) {
     let w = img.size().width as usize;
     let px = img.pixels();
     let (mut s, mut ss) = (0u64, 0u64);
@@ -1104,7 +1110,7 @@ fn patch_stats(img: &GrayImage, x0: usize, y0: usize, bw: usize, bh: usize) -> (
 }
 
 #[allow(clippy::too_many_arguments)]
-fn patch_zncc(
+pub(crate) fn patch_zncc(
     p: &GrayImage,
     n: &GrayImage,
     px0: usize,
