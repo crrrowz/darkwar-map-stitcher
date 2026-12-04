@@ -13,6 +13,7 @@ pub mod frame;
 pub mod geometry;
 pub mod manifest;
 pub mod matching;
+pub mod perspective;
 pub mod ports;
 pub mod preview;
 pub mod pyramid;
@@ -34,6 +35,7 @@ pub use manifest::{Link, Manifest, TileEntry};
 pub use matching::{
     DEFAULT_MIN_OVERLAP_FRACTION, OffsetMatch, measure_offset, measure_offset_with_min_overlap,
 };
+pub use perspective::{Perspective, PointF};
 pub use ports::{
     Clock, CoreEvent, Drag, EventSink, FrameSource, Pointer, RecordingStopReason, TileId, TileStore,
 };
