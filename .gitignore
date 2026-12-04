@@ -19,3 +19,5 @@ Thumbs.db
 node_modules/
 /apps/desktop/dist/
 /apps/desktop/src-tauri/gen/schemas/
+# Local shell history (PSReadLine profile writes it here)
+PowerShellHistory.txt
