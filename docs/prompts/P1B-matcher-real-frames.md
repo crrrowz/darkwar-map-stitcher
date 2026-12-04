@@ -1,6 +1,6 @@
 # Prompt — P1B: offset matcher on real frames of the game
 
-Status: **waits for P2B to be merged and for the owner's frame pairs** (see "Owner first" below).
+Status: **P2B is merged; waits for the owner's frame pairs** (see "Owner first" below).
 Written: 2026-12-04. Phase 1 of `docs/planning/plan.md` (done when: offsets between real frames
 are measured within ±2 px). Heavy builds: yes (owner's OK each time). New dependency: none expected.
 API change: none (matcher internals, a pure BMP decoder for tests, a dev profile setting).
@@ -9,6 +9,9 @@ Reviewer notes:
 - The owner's L2 screenshots show mostly flat olive ground with sparse small icons (rocks, trees,
   mines), many of them identical. Harder than the synthetic frames: low texture plus repeated
   icons. Expect to tune the matcher, not just to test it.
+- P4A-REV-1: P4A added a private `decode_bmp` in crates/mapstitch-win/src/disk_store.rs; P1B-BMP
+  adds the real one in core. Keep one decoder.
+- P4A-REV-2: viewer/openseadragon.min.js is BSD-3 but its licence text is not shipped.
 - No ground truth exists for real pairs, so the targets are consistency checks (reverse and chain)
   plus a blended overlay the owner looks at.
 
@@ -100,6 +103,14 @@ Work only inside that worktree.
             no player names or chat visible) in crates/mapstitch-core/tests/fixtures/ with its
             measured offset, and a normal (not ignored) test that checks it within +/-1 px.
             Update tests/fixtures/README.md (source, crop, offset).
+
+ P4A-REV-1  One BMP decoder: DiskTileStore (crates/mapstitch-win/src/disk_store.rs) uses the core
+            decode_bmp from P1B-BMP; delete its private copy. Target: `git grep "fn decode_bmp"`
+            finds one; disk_store tests still pass.
+
+ P4A-REV-2  Add viewer/LICENSE-openseadragon.txt (full BSD-3 text of the 6.1.1 release) and make
+            install_viewer (crates/mapstitch-win/src/viewer.rs) copy it. Target: the viewer test
+            checks the file exists in the installed folder.
 
  P1B-DOCS   plan.md phase 1 row; note the measured numbers.
 
