@@ -23,7 +23,7 @@ pub mod stitch;
 pub mod window;
 
 pub use base64::encode_base64;
-pub use bmp::encode_bmp;
+pub use bmp::{decode_bmp, encode_bmp};
 pub use calibration::{AppConfig, Calibration, DEFAULT_GAME_PROCESS, SavedCalibration};
 pub use capture::{CaptureSummary, Capturer, Ports};
 pub use error::{Error, Result};
