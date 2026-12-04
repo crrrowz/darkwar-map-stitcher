@@ -12,17 +12,21 @@ Reviewer notes:
 - P4A-REV-1: P4A added a private `decode_bmp` in crates/mapstitch-win/src/disk_store.rs; P1B-BMP
   adds the real one in core. Keep one decoder.
 - P4A-REV-2: viewer/openseadragon.min.js is BSD-3 but its licence text is not shipped.
+- P2B-REV-1: `save_test_frame` (apps/desktop/src-tauri/src/commands.rs, find_fitting_calibration)
+  always tries the L2 calibration first, then L1; the app cannot know the game's zoom, so an L1
+  frame is cut with the L2 box. Until this is fixed the owner captures only the L2 set.
 - No ground truth exists for real pairs, so the targets are consistency checks (reverse and chain)
   plus a blended overlay the owner looks at.
 
 ## Owner first (before sending this card)
 With P2B merged, in the main checkout: `pnpm tauri dev`, open the game, calibrate the crop for the
-level, then for each level (L2 first, then L1):
+level. Capture the **L2 set only** now (Save test frame always uses the L2 box until P2B-REV-1
+is fixed); the L1 set comes after this card is merged:
 1. Save test frame. 2. Drag the map **by hand** about a quarter of the box to the left (the view
 moves right), let it settle. 3. Save test frame. Repeat steps 2–3 five times (6 frames, one row).
 4. Drag up a quarter of the box (the view moves down) and do one more Save.
-Then create `recordings\pairs\L2-right\` (and `L1-right\`) in the main checkout and move the BMPs
-there in capture order, named `01.bmp`, `02.bmp`, … (recordings/ is git-ignored: other players'
+Then create `recordings\pairs\L2-right\` in the main checkout and move the BMPs
+there in capture order (`L1-right\` later), named `01.bmp`, `02.bmp`, … (recordings/ is git-ignored: other players'
 names stay private).
 
 ```text
@@ -112,9 +116,18 @@ Work only inside that worktree.
             install_viewer (crates/mapstitch-win/src/viewer.rs) copy it. Target: the viewer test
             checks the file exists in the installed folder.
 
- P1B-DOCS   plan.md phase 1 row; note the measured numbers.
+ P2B-REV-1  Save test frame uses the level the owner picks: an L1 / L2 choice next to the button on
+            the game card (default: the last level calibrated for this window), passed as
+            save_test_frame({ windowId, level }); the shell looks up only that level's calibration
+            (full client if none fits, as today). Remembered in the config file. EN + AR strings.
+            Targets: vitest with the mock: L1 picked -> L1 crop size, L2 picked -> L2 crop size,
+            no calibration for the level -> full client; the Rust lookup unit-tested per level.
+            This is the one UI change allowed in this card.
 
-Out of scope: snake planner, global solve, stitching, capture or UI changes.
+ P1B-DOCS   plan.md phase 1 row; note the measured numbers. After the merge the owner captures the
+            L1 set; the real_pairs test then covers L1 too.
+
+Out of scope: snake planner, global solve, stitching, capture or UI changes (except P2B-REV-1).
 
 ## 3. Checks and hand-off
 Before the last commit (after the owner's build OK):
@@ -122,6 +135,7 @@ Before the last commit (after the owner's build OK):
   cargo clippy --workspace --all-targets -- -D warnings
   cargo test --workspace
   cargo test -p mapstitch-core --release -- --ignored --nocapture   (real pairs + speed)
+  cd apps/desktop; pnpm lint; pnpm test; pnpm build
 Hand-off to the owner (in Iraqi Arabic, code names in English):
   - worktree path + branch, `git log --oneline main..HEAD`
   - per item: done / deferred (with the reason)
