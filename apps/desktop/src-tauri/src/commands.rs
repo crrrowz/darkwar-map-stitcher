@@ -34,6 +34,39 @@ pub fn list_windows() -> CmdResult<Vec<WindowInfo>> {
     Ok(mapstitch_win::list_windows()?)
 }
 
+#[tauri::command]
+pub fn find_game(process_name: String) -> CmdResult<Option<WindowInfo>> {
+    Ok(mapstitch_win::find_game(&process_name)?)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    game_process_name: String,
+}
+
+#[tauri::command]
+pub fn get_settings(app: AppHandle) -> CmdResult<AppSettings> {
+    let config = load_app_config(&app)?;
+    Ok(AppSettings {
+        game_process_name: config.game_process_name,
+    })
+}
+
+#[tauri::command]
+pub fn save_settings(app: AppHandle, settings: AppSettings) -> CmdResult<AppSettings> {
+    let trimmed = settings.game_process_name.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(Error::Invalid("game process name must not be empty".into()).into());
+    }
+    let mut config = load_app_config(&app)?;
+    config.game_process_name = trimmed.clone();
+    save_app_config(&app, &config)?;
+    Ok(AppSettings {
+        game_process_name: trimmed,
+    })
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TestFrameResult {

@@ -1,35 +1,143 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CalibrationScreen } from "./features/calibration/CalibrationScreen";
 import { WindowPicker } from "./features/window-picker/WindowPicker";
-import { backendAvailable, type WindowInfo } from "./lib/ipc";
+import { formatCommandError } from "./lib/errors";
 import { useStrings } from "./lib/i18n";
+import { backendAvailable, ipc, type WindowInfo } from "./lib/ipc";
+
+const DEFAULT_PROCESS_NAME = "DarkWar.exe";
 
 export function App() {
   const { t, lang, setLang } = useStrings();
   const [calibrating, setCalibrating] = useState<WindowInfo | null>(null);
+  const [processName, setProcessName] = useState(DEFAULT_PROCESS_NAME);
+  const [draftProcess, setDraftProcess] = useState(DEFAULT_PROCESS_NAME);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [showAllWindows, setShowAllWindows] = useState(false);
+  const [settingsMsg, setSettingsMsg] = useState<{
+    kind: "saved" | "error";
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    ipc.getSettings().then(
+      (s) => {
+        setProcessName(s.gameProcessName);
+        setDraftProcess(s.gameProcessName);
+      },
+      () => {
+        // Keep default process name if settings file cannot be read yet.
+      },
+    );
+  }, []);
+
+  function handleSaveSettings(e: React.FormEvent) {
+    e.preventDefault();
+    setSettingsMsg(null);
+    ipc.saveSettings({ gameProcessName: draftProcess }).then(
+      (saved) => {
+        setProcessName(saved.gameProcessName);
+        setDraftProcess(saved.gameProcessName);
+        setSettingsMsg({
+          kind: "saved",
+          text: t("savedSettings", { process: saved.gameProcessName }),
+        });
+      },
+      (err: unknown) => {
+        setSettingsMsg({
+          kind: "error",
+          text: formatCommandError(err, t),
+        });
+      },
+    );
+  }
 
   return (
     <div className="app">
       <header className="topbar">
         <span className="brand">{t("appName")}</span>
-        <button
-          type="button"
-          className="ghost"
-          onClick={() => setLang(lang === "en" ? "ar" : "en")}
-        >
-          {t("language")}
-        </button>
+        <div className="topbar-actions">
+          <button
+            type="button"
+            className="ghost"
+            aria-label={t("settings")}
+            aria-expanded={settingsOpen}
+            title={t("settings")}
+            onClick={() => {
+              setSettingsOpen((o) => !o);
+              setSettingsMsg(null);
+            }}
+          >
+            ⚙
+          </button>
+          <button
+            type="button"
+            className="ghost"
+            onClick={() => setLang(lang === "en" ? "ar" : "en")}
+          >
+            {t("language")}
+          </button>
+        </div>
       </header>
       {!backendAvailable() && <p className="mock-banner">{t("mockBanner")}</p>}
       <main className="content">
-        {calibrating ? (
-          <CalibrationScreen
-            windowInfo={calibrating}
-            onBack={() => setCalibrating(null)}
-          />
-        ) : (
-          <WindowPicker onCalibrate={setCalibrating} />
-        )}
+        <div className="main-stack">
+          {settingsOpen && (
+            <section className="card settings-card" aria-label={t("settings")}>
+              <form className="settings-form" onSubmit={handleSaveSettings}>
+                <label className="settings-field">
+                  <span className="muted">{t("gameProcessLabel")}</span>
+                  <input
+                    type="text"
+                    value={draftProcess}
+                    onChange={(e) => setDraftProcess(e.target.value)}
+                  />
+                </label>
+                <div className="foot-actions">
+                  <button type="submit" className="primary">
+                    {t("saveSettings")}
+                  </button>
+                  <button
+                    type="button"
+                    className="link-btn"
+                    onClick={() => setShowAllWindows((v) => !v)}
+                  >
+                    {showAllWindows ? t("hideAllWindows") : t("showAllWindows")}
+                  </button>
+                  <button type="button" onClick={() => setSettingsOpen(false)}>
+                    {t("closeSettings")}
+                  </button>
+                </div>
+              </form>
+              {settingsMsg && (
+                <p
+                  className={
+                    settingsMsg.kind === "error"
+                      ? "error-note settings-msg"
+                      : "muted settings-msg"
+                  }
+                  role="status"
+                >
+                  {settingsMsg.text}
+                </p>
+              )}
+            </section>
+          )}
+
+          {calibrating ? (
+            <CalibrationScreen
+              windowInfo={calibrating}
+              onBack={() => setCalibrating(null)}
+              onWindowLost={() => setCalibrating(null)}
+            />
+          ) : (
+            <WindowPicker
+              processName={processName}
+              showAllWindows={showAllWindows}
+              onCalibrate={setCalibrating}
+            />
+          )}
+        </div>
       </main>
     </div>
   );

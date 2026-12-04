@@ -3,6 +3,7 @@ import { formatCommandError } from "../../lib/errors";
 import { useStrings } from "../../lib/i18n";
 import {
   ipc,
+  isCommandError,
   type Point,
   type PreviewResult,
   type Rect,
@@ -27,11 +28,13 @@ type SaveState =
 interface CalibrationScreenProps {
   windowInfo: WindowInfo;
   onBack: () => void;
+  onWindowLost?: () => void;
 }
 
 export function CalibrationScreen({
   windowInfo,
   onBack,
+  onWindowLost,
 }: CalibrationScreenProps) {
   const { t } = useStrings();
   const [level, setLevel] = useState<ZoomLevel>("L2");
@@ -47,9 +50,19 @@ export function CalibrationScreen({
     setPreviewState({ state: "loading" });
     ipc.capturePreview(windowInfo.id).then(
       (preview) => setPreviewState({ state: "ready", preview }),
-      (error: unknown) => setPreviewState({ state: "error", error }),
+      (error: unknown) => {
+        if (
+          onWindowLost &&
+          isCommandError(error) &&
+          error.message.includes("no longer exists")
+        ) {
+          onWindowLost();
+          return;
+        }
+        setPreviewState({ state: "error", error });
+      },
     );
-  }, [windowInfo.id]);
+  }, [windowInfo.id, onWindowLost]);
 
   useEffect(() => {
     loadPreview();

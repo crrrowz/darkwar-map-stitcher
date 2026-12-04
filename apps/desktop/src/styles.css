@@ -93,6 +93,12 @@ input:focus-visible {
   border-block-end: 1px solid var(--border);
 }
 
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
 .brand {
   font-weight: 700;
   letter-spacing: 0.02em;
@@ -306,4 +312,87 @@ input:focus-visible {
   block-size: 100%;
   touch-action: none;
   cursor: crosshair;
+}
+
+.main-stack,
+.stack {
+  inline-size: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.85rem;
+  min-inline-size: 0;
+}
+
+.status-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.game-status-line {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 600;
+}
+
+.status-dot {
+  inline-size: 0.6rem;
+  block-size: 0.6rem;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.status-dot.online {
+  background: #4ade80;
+}
+
+.status-dot.offline {
+  background: var(--danger);
+}
+
+.link-btn {
+  background: transparent;
+  border: none;
+  color: var(--accent);
+  padding-inline: 0.25rem;
+  padding-block: 0.2rem;
+  font-size: 0.9rem;
+  text-decoration: underline;
+}
+
+.settings-card {
+  padding: 0.85rem 1.25rem;
+  gap: 0.5rem;
+}
+
+.settings-form {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+}
+
+.settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  flex: 1;
+  min-inline-size: 180px;
+}
+
+.settings-field input {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding-block: 0.35rem;
+  padding-inline: 0.6rem;
+}
+
+.settings-msg {
+  font-size: 0.85rem;
 }

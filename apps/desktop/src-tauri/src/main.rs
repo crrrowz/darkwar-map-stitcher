@@ -9,6 +9,9 @@ fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             commands::list_windows,
+            commands::find_game,
+            commands::get_settings,
+            commands::save_settings,
             commands::save_test_frame,
             commands::capture_preview,
             commands::save_calibration,

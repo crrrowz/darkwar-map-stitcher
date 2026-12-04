@@ -32,6 +32,12 @@ pub fn list_windows() -> Result<Vec<WindowInfo>> {
     window_list::enumerate_windows()
 }
 
+/// Finds the largest visible window belonging to `process_name` (case-insensitive exe name).
+pub fn find_game(process_name: &str) -> Result<Option<WindowInfo>> {
+    let windows = list_windows()?;
+    Ok(window_list::pick_game_window(&windows, process_name))
+}
+
 /// Returns the current title of a live non-minimized window.
 pub fn window_title(window_id: &str) -> Result<String> {
     let hwnd = capture::validated_live_hwnd(window_id)?;

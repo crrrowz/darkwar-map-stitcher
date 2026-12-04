@@ -45,6 +45,10 @@ export interface Calibration {
   crop: Rect;
 }
 
+export interface AppSettings {
+  gameProcessName: string;
+}
+
 export interface CaptureSettings {
   crop: Rect;
   level: ZoomLevel;
@@ -94,6 +98,11 @@ export function isCommandError(e: unknown): e is CommandError {
 
 export const ipc = {
   listWindows: () => platform.invoke<WindowInfo[]>("list_windows"),
+  findGame: (processName: string) =>
+    platform.invoke<WindowInfo | null>("find_game", { processName }),
+  getSettings: () => platform.invoke<AppSettings>("get_settings"),
+  saveSettings: (settings: AppSettings) =>
+    platform.invoke<AppSettings>("save_settings", { settings }),
   saveTestFrame: (windowId: string) =>
     platform.invoke<TestFrameResult>("save_test_frame", { windowId }),
   capturePreview: (windowId: string) =>
