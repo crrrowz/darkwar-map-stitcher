@@ -155,7 +155,7 @@ with mocks for design work (rule 11).
 | # | Phase | Done when |
 |---|---|---|
 | 0 | Scaffold: Cargo workspace, Tauri 2 + React app, ports, guard tests, CI checks | app window opens with the window-picker screen on mock data; checks green |
-| 1 | Analyse owner's recording (ffmpeg frames) → fixtures; core offset matcher | matcher on synthetic frames done; real fixtures from the owner's recordings pending (target: offsets between fixture frames measured within ±2 px) |
+| 1 | Analyse owner's recording (ffmpeg frames) → fixtures; core offset matcher | done: 2.5D center-affine matcher passes synthetic tests (`77.82 ms` release at `1600×800`), cropped real L2 regression fixture (`±1 px`), and owner's main recordings (`20261204-153948_L2`: `85/85` steps, `27/27` long, `worst_rev 1 px`, `worst_chain 2 px`; `20261204-153802_L1`: `21/21` steps, `9/9` long, `worst_rev 0 px`, `worst_chain 2 px`) |
 | 2 | Windows capture + window picker + calibration | real window list, single-frame WGC/PrintWindow capture, game status card (online/offline auto-polling, process setting), calibration crop box + persistence, preview data URL, and still-frame check implemented (unit/UI tests passing); owner manual verification with live DarkWar pending |
 | 3 | Auto drag + snake planner + edge detection | app covers a whole L1 map unattended and stops at the edges |
 | 4 | Stitch solver + pyramid + viewer | solver + streaming DZI pyramid + offline OpenSeadragon viewer done on synthetic 6000×4000 map (0 px solve error, 14 levels, 521 tiles; Chrome `file://` visual check and real P3A tiles pending) |

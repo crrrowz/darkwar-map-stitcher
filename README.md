@@ -34,6 +34,23 @@ and `map_files/<level>/<col>_<row>.jpg`).
 cargo test -p mapstitch-win --release -- --ignored --nocapture
 ```
 
+## Record frames
+
+Use **Record frames** on the Window & Calibration screen to capture real test sequences
+from the game without driving the mouse:
+
+1. Select the calibrated level (`L1` or `L2`) and make sure the game window is open.
+2. Click **Record frames**; the app saves an uncompressed BMP of the calibrated crop
+   region every `250 ms` into `recordings/<timestamp>_<level>/` (`git`-ignored).
+3. Pan the game map by hand while recording, then click **Stop** (recording also stops
+   automatically after `300` frames or if the game window closes).
+4. To test the core offset matcher against recorded folders on disk:
+
+```powershell
+$env:MAPSTITCH_RECORDINGS = "<folder_a>;<folder_b>"
+cargo test -p mapstitch-core --release -- --ignored --nocapture
+```
+
 ## Run
 
 Needs Rust (stable), Node 20+ and pnpm (`npx pnpm@latest` works too).
