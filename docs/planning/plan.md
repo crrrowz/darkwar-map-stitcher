@@ -156,7 +156,7 @@ with mocks for design work (rule 11).
 |---|---|---|
 | 0 | Scaffold: Cargo workspace, Tauri 2 + React app, ports, guard tests, CI checks | app window opens with the window-picker screen on mock data; checks green |
 | 1 | Analyse owner's recording (ffmpeg frames) → fixtures; core offset matcher | matcher on synthetic frames done; real fixtures from the owner's recordings pending (target: offsets between fixture frames measured within ±2 px) |
-| 2 | Windows capture + window picker + calibration | real window list + single-frame WGC/PrintWindow capture + Save test frame BMP done (owner confirmed a correct capture of the real game, 2026-12-04); calibration UI and still-frame check pending (target: app saves cropped still frames of the game window) |
+| 2 | Windows capture + window picker + calibration | real window list, single-frame WGC/PrintWindow capture, game status card (online/offline auto-polling, process setting), calibration crop box + persistence, preview data URL, and still-frame check implemented (unit/UI tests passing); owner manual verification with live DarkWar pending |
 | 3 | Auto drag + snake planner + edge detection | app covers a whole L1 map unattended and stops at the edges |
 | 4 | Stitch solver + pyramid + viewer | `index.html` shows the L1 map with no seam > 2 px |
 | 5 | L2 capture at scale + both levels as viewer layers | full L2 map viewable in Chrome |

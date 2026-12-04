@@ -55,3 +55,6 @@ changed only by a new entry that names the one it replaces.
   `Win32_System_WinRT_Direct3D11`, `Win32_System_WinRT_Graphics_Capture`,
   `Win32_UI_WindowsAndMessaging`, `Graphics`, `Graphics_Capture`,
   `Graphics_DirectX`, `Graphics_DirectX_Direct3D11`.
+- **D15 — 2026-12-04 — Add `serde_json = "1"` (`1.0.154` in lockfile) to `apps/desktop/src-tauri` (owner approved) and `[dev-dependencies]` of `crates/mapstitch-core`.**
+  Required for persisting calibrations and `gameProcessName` in `<config_dir>/calibration.json`
+  and testing pure `AppConfig` JSON round-trip serialization.
