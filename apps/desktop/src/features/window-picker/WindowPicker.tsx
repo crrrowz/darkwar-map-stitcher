@@ -50,6 +50,7 @@ interface WindowPickerProps {
   onWindowSeen: (title: string) => void;
   onCalibrate: (window: WindowInfo) => void;
   onSurvey: (window: WindowInfo, level: ZoomLevel) => void;
+  onRun: (window: WindowInfo, level: ZoomLevel) => void;
 }
 
 export function WindowPicker({
@@ -60,6 +61,7 @@ export function WindowPicker({
   onWindowSeen,
   onCalibrate,
   onSurvey,
+  onRun,
 }: WindowPickerProps) {
   const { t } = useStrings();
   const [gameStatus, setGameStatus] = useState<GameStatus>({ kind: "offline" });
@@ -456,58 +458,80 @@ export function WindowPicker({
             </div>
             <button
               type="button"
-              disabled={btnStates.saveTestDisabled}
-              onClick={handleSaveTestFrame}
-            >
-              {t("saveTestFrame")}
-            </button>
-            {btnStates.showStopButton ? (
-              <button
-                type="button"
-                className="danger"
-                onClick={handleStopRecording}
-              >
-                {t("stopRecording")}
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={btnStates.recordDisabled}
-                title={
-                  !actionsDisabled && activeWindow && !hasFittingCalibration
-                    ? t("recordNeedsCalibration", { level: testLevel })
-                    : undefined
-                }
-                onClick={handleStartRecording}
-              >
-                {t("recordFrames")}
-              </button>
-            )}
-            {canMeasurePerspective(recording) && (
-              <button
-                type="button"
-                disabled={perspectiveMeasure.state === "measuring"}
-                onClick={handleMeasurePerspective}
-              >
-                {t("measurePerspective")}
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={btnStates.continueDisabled}
-              onClick={() => activeWindow && onSurvey(activeWindow, testLevel)}
-            >
-              {t("surveyMap")}
-            </button>
-            <button
-              type="button"
-              className="primary"
               disabled={btnStates.continueDisabled}
               onClick={() => activeWindow && onCalibrate(activeWindow)}
             >
               {t("continue")}
             </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={btnStates.continueDisabled || !hasFittingCalibration}
+              title={
+                !btnStates.continueDisabled && !hasFittingCalibration
+                  ? t("runNeedsCalibration", { level: testLevel })
+                  : undefined
+              }
+              onClick={() => activeWindow && onRun(activeWindow, testLevel)}
+            >
+              {t("runMap")}
+            </button>
           </div>
+          <details
+            className="advanced"
+            open={btnStates.showStopButton || undefined}
+          >
+            <summary className="muted">{t("advanced")}</summary>
+            <div className="foot-actions">
+              <button
+                type="button"
+                disabled={btnStates.saveTestDisabled}
+                onClick={handleSaveTestFrame}
+              >
+                {t("saveTestFrame")}
+              </button>
+              {btnStates.showStopButton ? (
+                <button
+                  type="button"
+                  className="danger"
+                  onClick={handleStopRecording}
+                >
+                  {t("stopRecording")}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={btnStates.recordDisabled}
+                  title={
+                    !actionsDisabled && activeWindow && !hasFittingCalibration
+                      ? t("recordNeedsCalibration", { level: testLevel })
+                      : undefined
+                  }
+                  onClick={handleStartRecording}
+                >
+                  {t("recordFrames")}
+                </button>
+              )}
+              {canMeasurePerspective(recording) && (
+                <button
+                  type="button"
+                  disabled={perspectiveMeasure.state === "measuring"}
+                  onClick={handleMeasurePerspective}
+                >
+                  {t("measurePerspective")}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={btnStates.continueDisabled}
+                onClick={() =>
+                  activeWindow && onSurvey(activeWindow, testLevel)
+                }
+              >
+                {t("surveyMap")}
+              </button>
+            </div>
+          </details>
         </footer>
       </section>
 

@@ -236,7 +236,42 @@ export function setMockWindows(windows: typeof MOCK_WINDOWS) {
   activeWindows = [...windows];
 }
 
+let mockRun: {
+  captureId: string;
+  keyframes: number;
+  timer: ReturnType<typeof setInterval>;
+} | null = null;
+
+/** Ends the mock Run like the shell does: run-finished, then map-ready when pictures exist. */
+function finishMockRun(reason: string, complete: boolean) {
+  if (!mockRun) return;
+  clearInterval(mockRun.timer);
+  const { captureId, keyframes } = mockRun;
+  mockRun = null;
+  emitMockEvent("run-finished", {
+    kind: "run-finished",
+    reason,
+    complete,
+    rows: Math.ceil(keyframes / 6),
+    keyframes,
+  });
+  if (keyframes > 0) {
+    emitMockEvent("map-ready", {
+      kind: "map-ready",
+      captureId,
+      width: complete ? 3100 : 1200,
+      height: complete ? 2200 : 700,
+      keyframes,
+      error: null,
+    });
+  }
+}
+
 export function resetMockState() {
+  if (mockRun) {
+    clearInterval(mockRun.timer);
+    mockRun = null;
+  }
   if (mockRecording) {
     clearInterval(mockRecording.timer);
     mockRecording = null;
@@ -673,6 +708,54 @@ const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
   },
   stop_survey: () => {
     finishMockSurvey("stopped");
+    return undefined;
+  },
+  start_capture: (args) => {
+    if (mockRun || mockSurveyRun) {
+      throw { code: "invalid", message: "a survey or run is already running" };
+    }
+    stopMockSurveyPreview();
+    const id = typeof args?.windowId === "string" ? args.windowId : "";
+    const level: "L1" | "L2" = args?.level === "L1" ? "L1" : "L2";
+    const win = activeWindows.find((w) => w.id === id);
+    if (!win) {
+      throw { code: "invalid", message: `mock: unknown window ${id}` };
+    }
+    const captureId = `20261205-000000_${level}`;
+    let tick = 0;
+    mockRun = {
+      captureId,
+      keyframes: 0,
+      timer: setInterval(() => {
+        if (!mockRun) return;
+        tick += 1;
+        if (tick <= 2) {
+          emitMockEvent("run-progress", {
+            kind: "run-progress",
+            phase: "toCorner",
+            row: 0,
+            keyframes: 0,
+            estimate: 12,
+          });
+          return;
+        }
+        mockRun.keyframes += 1;
+        emitMockEvent("run-progress", {
+          kind: "run-progress",
+          phase: "capturing",
+          row: Math.floor((mockRun.keyframes - 1) / 6),
+          keyframes: mockRun.keyframes,
+          estimate: 12,
+        });
+        if (mockRun.keyframes >= 12) {
+          finishMockRun("edgeReached", true);
+        }
+      }, 250),
+    };
+    return captureId;
+  },
+  stop_capture: () => {
+    finishMockRun("stopped", false);
     return undefined;
   },
   stitch: (args) => {

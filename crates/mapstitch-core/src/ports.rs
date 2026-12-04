@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::Result;
 use crate::frame::Frame;
 use crate::geometry::{Point, Rect};
+use crate::run::RunPhase;
 use crate::scale::ScaleStatus;
 use crate::survey::{SurveyAxis, SurveyPhase, SurveyStopReason};
 
@@ -113,6 +114,26 @@ pub enum CoreEvent {
         strokes: u32,
         scale_status: Option<ScaleStatus>,
     },
+    RunProgress {
+        phase: RunPhase,
+        row: u32,
+        keyframes: u32,
+        estimate: Option<u32>,
+    },
+    RunFinished {
+        reason: SurveyStopReason,
+        complete: bool,
+        rows: u32,
+        keyframes: u32,
+    },
+    /// The shell finished stitching a run's output folder (or failed to: `error`).
+    MapReady {
+        capture_id: String,
+        width: u32,
+        height: u32,
+        keyframes: u32,
+        error: Option<String>,
+    },
 }
 
 impl CoreEvent {
@@ -127,6 +148,9 @@ impl CoreEvent {
             CoreEvent::SurveyPreview { .. } => "survey-preview",
             CoreEvent::SurveyProgress { .. } => "survey-progress",
             CoreEvent::SurveyFinished { .. } => "survey-finished",
+            CoreEvent::RunProgress { .. } => "run-progress",
+            CoreEvent::RunFinished { .. } => "run-finished",
+            CoreEvent::MapReady { .. } => "map-ready",
         }
     }
 }

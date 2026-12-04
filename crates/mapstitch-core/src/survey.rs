@@ -105,7 +105,7 @@ impl SurveyPassOptions {
 /// Owner rule (D22): the picture also counts as unchanged when at least
 /// [`EDGE_SAME_PIXEL_FRACTION`] of the pixels kept their grey level (within
 /// [`EDGE_SAME_PIXEL_TOLERANCE`]), so a walking unit or a banner does not hide the edge.
-fn picture_unchanged(a: &Frame, b: &Frame) -> Result<bool> {
+pub(crate) fn picture_unchanged(a: &Frame, b: &Frame) -> Result<bool> {
     if frame_difference(a, b)? <= DEFAULT_EDGE_UNCHANGED_THRESHOLD {
         return Ok(true);
     }
@@ -161,7 +161,7 @@ fn is_window_closed_error(err: &Error) -> bool {
     matches!(err, Error::Invalid(msg) if msg.contains("no longer exists"))
 }
 
-fn classify_error(
+pub(crate) fn classify_error(
     err: &Error,
     stop_check: &dyn Fn() -> Option<SurveyStopReason>,
 ) -> SurveyStopReason {
@@ -197,7 +197,7 @@ fn emit_preview_if_due(
     }
 }
 
-fn wait_for_settled_frame(
+pub(crate) fn wait_for_settled_frame(
     frames: &mut dyn FrameSource,
     region: Rect,
     clock: &dyn Clock,
@@ -253,7 +253,7 @@ fn wait_for_settled_frame(
     }
 }
 
-fn build_axis_drag(opts: &SurveyPassOptions, safe: Rect, forward: bool) -> Drag {
+pub(crate) fn build_axis_drag(opts: &SurveyPassOptions, safe: Rect, forward: bool) -> Drag {
     let center = safe.center();
     match opts.axis {
         SurveyAxis::Width => {

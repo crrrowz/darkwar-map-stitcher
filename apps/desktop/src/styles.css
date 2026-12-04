@@ -490,3 +490,12 @@ input:focus-visible {
   margin: 0;
   font-size: 1.05rem;
 }
+
+/* D22: testing tools folded away under the main Run button. */
+details.advanced {
+  margin-block-start: 0.5rem;
+}
+details.advanced > summary {
+  cursor: pointer;
+  margin-block-end: 0.5rem;
+}
