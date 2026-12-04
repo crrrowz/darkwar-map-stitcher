@@ -10,6 +10,8 @@ Reviewer notes:
 - The owner's L2 screenshots (`recordings/2026-12-04-screens/`, git-ignored) show the HUD the crop
   must exclude: legend panel top-start, minimap top-end, coordinate bar and Village / Shelter
   buttons at the bottom. The game window was portrait-ish (about 900 x 980 client px).
+- On the owner's PC (main, after P2A) the real game window is listed as title `DarkWar`,
+  process `DarkWar.exe`, client 900 x 979 — not "Dark War Survival" as in the mock data.
 - P2A-REV-1 (fixed by the lead): `.gitattributes` now forces LF, so plain `pnpm lint` must pass in a
   fresh worktree; no `--end-of-line auto` workaround and no `git checkout -- .` needed.
 - P2A-REV-2 (release output folder next to the exe) is deferred to phase 6; P2A-REV-3 (keep one WGC
@@ -111,6 +113,10 @@ Work only inside that worktree. Run `pnpm install` in apps/desktop of the worktr
             size change is detected with fits(). Validate with Calibration::validate before saving.
             Targets: a pure (de)serialisation round-trip test in the shell or core; manual: save,
             restart the app, the box is shown again for the same window and level.
+            Note: on the owner's PC the game window title is "DarkWar" (process DarkWar.exe,
+            client 900 x 979). Make the first mock window in src/platform/mock.ts match that
+            (title "DarkWar", process "DarkWar.exe", 900 x 979) and update the test expecting
+            "Dark War Survival".
 
  P2B-TEST   "Save test frame" now: if a calibration fits the window, wait_for_still on the crop and
             save the cropped BMP; otherwise save the full client as today. The status line shows the
