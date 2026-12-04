@@ -1,0 +1,272 @@
+mod common;
+
+use std::time::Instant;
+
+use common::{SynthWorld, WorldKind, add_moving_patches};
+use mapstitch_core::{Offset, Size, measure_offset};
+
+const VIEW: Size = Size::new(1600, 800);
+const WORLD: Size = Size::new(4000, 2200);
+const ORIGIN_X: u32 = 1200;
+const ORIGIN_Y: u32 = 700;
+
+fn plain_cases() -> Vec<(Offset, Offset, Size)> {
+    // (true_offset, expected_offset, search_size)
+    // Includes right, left, down, up, diagonal, small, and up to 65% of 1600x800 (1040x520).
+    let raw = [
+        (10, 0, 0, 0),
+        (120, 0, 80, 12),
+        (400, 0, 340, -20),
+        (720, 0, 650, 30),
+        (1040, 0, 960, -15),
+        (-10, 0, 5, 5),
+        (-120, 0, -90, 15),
+        (-400, 0, -350, -25),
+        (-720, 0, -680, 18),
+        (-1040, 0, -980, -12),
+        (0, 10, -4, 0),
+        (0, 80, 15, 55),
+        (0, 260, -20, 210),
+        (0, 400, 25, 350),
+        (0, 520, -18, 470),
+        (0, -10, 6, -2),
+        (0, -80, -12, -55),
+        (0, -260, 20, -220),
+        (0, -400, -16, -340),
+        (0, -520, 14, -470),
+        (3, -5, 0, 0),
+        (-7, 11, 10, -8),
+        (250, 140, 200, 100),
+        (-250, 140, -200, 110),
+        (250, -140, 210, -100),
+        (-250, -140, -210, -110),
+        (650, 320, 580, 280),
+        (-650, 320, -590, 270),
+        (650, -320, 590, -275),
+        (-650, -320, -600, -280),
+        (1040, 520, 980, 480),
+        (-1040, -520, -980, -480),
+        (1040, -520, 990, -490),
+        (-1040, 520, -990, 490),
+    ];
+    raw.into_iter()
+        .map(|(dx, dy, ex, ey)| {
+            (
+                Offset::new(dx, dy),
+                Offset::new(ex, ey),
+                Size::new(260, 200),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn plain_1600x800_all_offsets_within_1px() {
+    let world = SynthWorld::new(0xA11C_E001, WORLD, WorldKind::Plain);
+    let prev = world.cut_view(ORIGIN_X, ORIGIN_Y, VIEW, 32);
+
+    let cases = plain_cases();
+    assert!(cases.len() >= 30);
+
+    let mut max_err_x = 0i32;
+    let mut max_err_y = 0i32;
+    for (idx, (truth, expected, search)) in cases.iter().enumerate() {
+        let nx = (ORIGIN_X as i32 + truth.dx) as u32;
+        let ny = (ORIGIN_Y as i32 + truth.dy) as u32;
+        let next = world.cut_view(nx, ny, VIEW, 64);
+
+        let m = measure_offset(&prev, &next, *expected, *search)
+            .unwrap_or_else(|e| panic!("case {idx} ({truth:?}) failed: {e}"));
+        assert!(
+            m.confident,
+            "case {idx} ({truth:?}) should be confident (score={})",
+            m.score
+        );
+
+        let ex = (m.offset.dx - truth.dx).abs();
+        let ey = (m.offset.dy - truth.dy).abs();
+        max_err_x = max_err_x.max(ex);
+        max_err_y = max_err_y.max(ey);
+        assert!(
+            ex <= 1 && ey <= 1,
+            "case {idx}: truth={truth:?}, got={:?}, score={:.4}",
+            m.offset,
+            m.score
+        );
+    }
+    println!(
+        "plain_max_err=({max_err_x}, {max_err_y}) across {} cases",
+        cases.len()
+    );
+}
+
+#[test]
+fn moving_things_5_percent_within_2px() {
+    let world = SynthWorld::new(0xB0B0_0002, WORLD, WorldKind::Plain);
+    let prev = world.cut_view(ORIGIN_X, ORIGIN_Y, VIEW, 32);
+
+    let offsets = [
+        (120, 0, 80, 15),
+        (-360, 0, -310, -20),
+        (0, 240, 20, 200),
+        (0, -300, -15, -250),
+        (420, 210, 380, 180),
+        (-500, -260, -450, -220),
+        (960, 420, 910, 390),
+        (-960, 420, -910, 390),
+    ];
+
+    let mut max_err_x = 0i32;
+    let mut max_err_y = 0i32;
+    for (idx, (dx, dy, ex, ey)) in offsets.into_iter().enumerate() {
+        let truth = Offset::new(dx, dy);
+        let expected = Offset::new(ex, ey);
+        let raw_next = world.cut_view(
+            (ORIGIN_X as i32 + dx) as u32,
+            (ORIGIN_Y as i32 + dy) as u32,
+            VIEW,
+            48,
+        );
+        let next = add_moving_patches(&raw_next, 1000 + idx as u64, 0.05);
+
+        let m = measure_offset(&prev, &next, expected, Size::new(260, 200))
+            .expect("moving things match");
+        assert!(m.confident, "moving case {idx} should be confident");
+        let err_x = (m.offset.dx - truth.dx).abs();
+        let err_y = (m.offset.dy - truth.dy).abs();
+        max_err_x = max_err_x.max(err_x);
+        max_err_y = max_err_y.max(err_y);
+        assert!(
+            err_x <= 2 && err_y <= 2,
+            "moving case {idx}: truth={truth:?}, got={:?}, score={:.4}",
+            m.offset,
+            m.score
+        );
+    }
+    println!("moving_max_err=({max_err_x}, {max_err_y})");
+}
+
+#[test]
+fn periodic_64px_with_expected_within_20px_is_within_1px() {
+    let world = SynthWorld::new(0xC0C0_0003, WORLD, WorldKind::Periodic64);
+    let prev = world.cut_view(ORIGIN_X, ORIGIN_Y, VIEW, 32);
+
+    let cases = [
+        (Offset::new(300, 150), Offset::new(282, 168)),
+        (Offset::new(-450, 210), Offset::new(-432, 192)),
+        (Offset::new(80, -190), Offset::new(98, -172)),
+        (Offset::new(-700, -350), Offset::new(-718, -333)),
+    ];
+
+    let mut max_err_x = 0i32;
+    let mut max_err_y = 0i32;
+    for (idx, (truth, expected)) in cases.into_iter().enumerate() {
+        let next = world.cut_view(
+            (ORIGIN_X as i32 + truth.dx) as u32,
+            (ORIGIN_Y as i32 + truth.dy) as u32,
+            VIEW,
+            48,
+        );
+        // Test with search window 56x56 (within one period) and 160x160 (spanning multiple periods).
+        for search in [Size::new(56, 56), Size::new(160, 160)] {
+            let m = measure_offset(&prev, &next, expected, search).expect("periodic match");
+            assert!(m.confident, "periodic case {idx} should be confident");
+            let err_x = (m.offset.dx - truth.dx).abs();
+            let err_y = (m.offset.dy - truth.dy).abs();
+            max_err_x = max_err_x.max(err_x);
+            max_err_y = max_err_y.max(err_y);
+            assert!(
+                err_x <= 1 && err_y <= 1,
+                "periodic case {idx} ({search:?}): truth={truth:?}, got={:?}, score={:.4}",
+                m.offset,
+                m.score
+            );
+        }
+    }
+    println!("periodic_max_err=({max_err_x}, {max_err_y})");
+}
+
+#[test]
+fn zero_move_plain_and_with_moving_noise_is_near_zero() {
+    let world = SynthWorld::new(0xD0D0_0004, WORLD, WorldKind::Plain);
+    let prev = world.cut_view(ORIGIN_X, ORIGIN_Y, VIEW, 32);
+    let same = world.cut_view(ORIGIN_X, ORIGIN_Y, VIEW, 64);
+    let same_noisy = add_moving_patches(&same, 777, 0.05);
+
+    let m1 = measure_offset(&prev, &same, Offset::new(40, -30), Size::new(240, 200))
+        .expect("zero move plain");
+    assert!(m1.confident);
+    assert!(
+        m1.offset.is_near_zero(2),
+        "plain zero move: {:?}",
+        m1.offset
+    );
+
+    let m2 = measure_offset(
+        &prev,
+        &same_noisy,
+        Offset::new(-35, 25),
+        Size::new(240, 200),
+    )
+    .expect("zero move noisy");
+    assert!(m2.confident);
+    assert!(
+        m2.offset.is_near_zero(2),
+        "noisy zero move: {:?}",
+        m2.offset
+    );
+
+    println!(
+        "zero_move_plain={:?} (score={:.4}), zero_move_noisy={:?} (score={:.4})",
+        m1.offset, m1.score, m2.offset, m2.score
+    );
+}
+
+#[test]
+fn near_flat_reports_not_confident() {
+    let world = SynthWorld::new(0xE0E0_0005, WORLD, WorldKind::NearFlat);
+    let prev = world.cut_view(ORIGIN_X, ORIGIN_Y, VIEW, 32);
+    let next = world.cut_view(ORIGIN_X + 120, ORIGIN_Y + 60, VIEW, 32);
+
+    let m = measure_offset(&prev, &next, Offset::new(100, 50), Size::new(200, 160))
+        .expect("near flat returns Ok with confident=false");
+    assert!(
+        !m.confident,
+        "near-flat must report confident=false, got {:?}",
+        m
+    );
+    println!("near_flat_confident={} (score={:.4})", m.confident, m.score);
+}
+
+#[test]
+#[ignore = "release speed benchmark; run with cargo test --release -- --ignored --nocapture"]
+fn speed_1600x800_search_960x480_under_200ms() {
+    let world = SynthWorld::new(0xF0F0_0006, WORLD, WorldKind::Plain);
+    let prev = world.cut_view(ORIGIN_X, ORIGIN_Y, VIEW, 32);
+    let truth = Offset::new(520, -210);
+    let next = world.cut_view(
+        (ORIGIN_X as i32 + truth.dx) as u32,
+        (ORIGIN_Y as i32 + truth.dy) as u32,
+        VIEW,
+        32,
+    );
+    let expected = Offset::new(400, -140);
+    let search = Size::new(960, 480);
+
+    // Warm-up call, then measure.
+    let _ = measure_offset(&prev, &next, expected, search).expect("warmup");
+
+    let start = Instant::now();
+    let m = measure_offset(&prev, &next, expected, search).expect("timed match");
+    let elapsed = start.elapsed();
+    let ms = elapsed.as_secs_f64() * 1000.0;
+
+    println!(
+        "release_match_1600x800_search_960x480_ms={ms:.2} offset={:?} score={:.4} confident={}",
+        m.offset, m.score, m.confident
+    );
+    assert!(m.confident);
+    assert!((m.offset.dx - truth.dx).abs() <= 1);
+    assert!((m.offset.dy - truth.dy).abs() <= 1);
+    assert!(ms <= 200.0, "took {ms:.2} ms, target <= 200 ms");
+}
