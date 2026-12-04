@@ -16,6 +16,7 @@ mod capture;
 mod disk_store;
 mod input;
 mod manifest_json;
+mod safety;
 mod shell;
 mod viewer;
 mod window_list;
@@ -23,6 +24,10 @@ mod window_list;
 pub use disk_store::DiskTileStore;
 pub use input::DragSafetyHook;
 pub use manifest_json::{CaptureManifest, decode_manifest_json, encode_manifest_json};
+pub use safety::{
+    HotkeyListener, MAX_CURSOR_DEVIATION_PX, SafetyStopReason, WinSafetyMonitor, cursor_deviated,
+    evaluate_safety, focus_window_once, is_foreground_valid,
+};
 pub use shell::{open_in_browser, validate_capture_id};
 pub use viewer::{ViewerConfig, ViewerLayer, install_viewer};
 
