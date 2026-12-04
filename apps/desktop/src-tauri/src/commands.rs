@@ -528,6 +528,7 @@ fn save_survey_record(app: &AppHandle, record: &SurveyRecord) -> mapstitch_core:
     Ok(())
 }
 
+#[allow(dead_code)] // Run (P3B) uses it for the zoom check at the start corner.
 fn load_reference_frame(app: &AppHandle, record: &SurveyRecord) -> Option<Frame> {
     let name = record.reference_frame_file.as_ref()?;
     let path = paths::config_dir(app).ok()?.join(name);
@@ -712,9 +713,11 @@ pub fn start_survey(
 
     let existing = load_survey_record(&app, level)?
         .filter(|s| s.window_title == window_title && s.client_size == client_size);
-    let ref_frame = existing
-        .as_ref()
-        .and_then(|rec| load_reference_frame(&app, rec));
+    // FIX-SURVEY-2: a survey pass is itself the re-measure, so it is never blocked by the old
+    // reference frame. That frame shows another spot of a tilted map, so comparing them gave false
+    // "zoom changed" stops. The zoom check belongs to Run (P3B), at the same corner as the
+    // reference. A width pass starts a new survey and replaces the reference frame.
+    let ref_frame: Option<Frame> = None;
 
     // D21: the game camera is tilted. When a perspective was measured for this level, window size
     // and crop, the survey rectifies frames for exact steps; without one it still runs and stops
@@ -782,7 +785,7 @@ pub fn start_survey(
                         record.date = mapstitch_win::local_timestamp_compact();
 
                         if let Some(rf) = pass.reference_frame.as_ref()
-                            && record.reference_frame_file.is_none()
+                            && (record.reference_frame_file.is_none() || axis == SurveyAxis::Width)
                             && let Ok(name) = save_reference_frame(&app, level, rf)
                         {
                             record.reference_frame_file = Some(name);
