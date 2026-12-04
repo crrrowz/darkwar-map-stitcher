@@ -13,6 +13,15 @@ starting from the survey's top-left corner; from the stream it keeps **one keyfr
 (every ~65 % of the crop, taken from a still moment between strokes), never several frames of the
 same spot; the owner can press Stop at any time; the plan from the survey says where the map ends.
 
+Reviewer notes carried in:
+- P1C-REV-1: in the real stitched L2 strip (`output\real-20261204-153948_L2-20261204-222641`) game
+  banners ("You got Lv.9 Boomer Spoils!") are baked into the map, once as a cut half banner. A
+  keyframe must not contain a banner: detect the banner band (a dark horizontal strip that stays
+  in place while the map moves; P1B's stationary-overlay detection finds it) and wait for a later
+  still frame, or mask the band so compose takes those pixels from a neighbour keyframe.
+  Target: a fake run with a synthetic banner shown on 3 keyframes -> no banner pixels in the
+  composed map.
+
 ```text
 You are working on Map Stitcher: a Windows desktop app (Rust Cargo workspace + Tauri 2 +
 React/TypeScript) that drags the world map of the game Dark War Survival, captures screenshots and
