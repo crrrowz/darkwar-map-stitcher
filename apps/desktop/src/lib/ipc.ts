@@ -81,6 +81,13 @@ export interface TestFrameResult {
   waitedMs: number | null;
 }
 
+export interface StartRecordingResult {
+  folder: string;
+}
+
+export type RecordingStopReason =
+  "stopped" | "capReached" | "windowClosed" | "error";
+
 export interface PreviewResult {
   dataUrl: string;
   width: number;
@@ -125,6 +132,12 @@ export const ipc = {
   startCapture: (input: StartCaptureInput) =>
     platform.invoke<CaptureSummary>("start_capture", { input }),
   stopCapture: () => platform.invoke<void>("stop_capture"),
+  startRecording: (windowId: string, level: ZoomLevel) =>
+    platform.invoke<StartRecordingResult>("start_recording", {
+      windowId,
+      level,
+    }),
+  stopRecording: () => platform.invoke<void>("stop_recording"),
   stitch: (captureId: string) =>
     platform.invoke<StitchSummary>("stitch", { captureId }),
   openOutput: (captureId: string) =>
@@ -150,12 +163,29 @@ export interface StitchProgress {
   total: number;
 }
 
+export interface RecordingProgress {
+  kind: "recording-progress";
+  frames: number;
+  folder: string;
+}
+
+export interface RecordingFinished {
+  kind: "recording-finished";
+  frames: number;
+  folder: string;
+  reason: RecordingStopReason;
+}
+
 export const onCaptureProgress = (h: (p: CaptureProgress) => void) =>
   platform.listen("capture-progress", h);
 export const onCaptureFinished = (h: (p: CaptureFinished) => void) =>
   platform.listen("capture-finished", h);
 export const onStitchProgress = (h: (p: StitchProgress) => void) =>
   platform.listen("stitch-progress", h);
+export const onRecordingProgress = (h: (p: RecordingProgress) => void) =>
+  platform.listen("recording-progress", h);
+export const onRecordingFinished = (h: (p: RecordingFinished) => void) =>
+  platform.listen("recording-finished", h);
 
 /** True when commands reach the real backend (false on mock data). */
 export const backendAvailable = () => platform.isAvailable();

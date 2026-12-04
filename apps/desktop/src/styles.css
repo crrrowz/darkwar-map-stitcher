@@ -63,6 +63,13 @@ button.primary {
   font-weight: 600;
 }
 
+button.danger {
+  background: #4f201d;
+  border-color: var(--danger);
+  color: var(--text);
+  font-weight: 600;
+}
+
 button.ghost {
   background: transparent;
 }
@@ -219,8 +226,8 @@ input:focus-visible {
 }
 
 .foot-status {
-  flex: 1;
-  min-inline-size: 0;
+  flex: 1 1 200px;
+  min-inline-size: 200px;
 }
 
 .foot-actions {
@@ -228,7 +235,7 @@ input:focus-visible {
   align-items: center;
   flex-wrap: wrap;
   gap: 0.5rem;
-  flex-shrink: 0;
+  flex: 0 1 auto;
 }
 
 .path-note {
@@ -278,6 +285,11 @@ input:focus-visible {
 .pill.active {
   background: var(--surface-2);
   border-color: var(--accent);
+}
+
+.pill.disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .crop-readout {

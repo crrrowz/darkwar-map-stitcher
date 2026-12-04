@@ -4,6 +4,8 @@ import { useStrings } from "../../lib/i18n";
 import {
   ipc,
   isCommandError,
+  onRecordingFinished,
+  onRecordingProgress,
   type TestFrameResult,
   type WindowInfo,
   type ZoomLevel,
@@ -14,6 +16,11 @@ import {
   type GamePoller,
   type GameStatus,
 } from "./gameStatus";
+import {
+  calibrationFitsWindow,
+  computeGameCardButtonStates,
+  type RecordingUiState,
+} from "./recordingState";
 
 type DebugLoad =
   | { state: "idle" }
@@ -47,9 +54,14 @@ export function WindowPicker({
   const { t } = useStrings();
   const [gameStatus, setGameStatus] = useState<GameStatus>({ kind: "offline" });
   const [saveTest, setSaveTest] = useState<SaveTest>({ state: "idle" });
+  const [recording, setRecording] = useState<RecordingUiState>({
+    state: "idle",
+  });
+  const [hasFittingCalibration, setHasFittingCalibration] = useState(false);
   const [debugLoad, setDebugLoad] = useState<DebugLoad>({ state: "idle" });
   const [debugSelectedId, setDebugSelectedId] = useState<string | null>(null);
   const pollerRef = useRef<GamePoller | null>(null);
+  const debugSelectedRef = useRef(false);
 
   useEffect(() => {
     const poller = createGamePoller({
@@ -91,6 +103,7 @@ export function WindowPicker({
   const gameWindow = gameStatus.kind === "online" ? gameStatus.window : null;
   const activeWindow = debugSelected ?? gameWindow;
   const activeTitle = activeWindow?.title ?? null;
+  debugSelectedRef.current = debugSelected !== null;
 
   useEffect(() => {
     if (activeTitle) {
@@ -98,13 +111,67 @@ export function WindowPicker({
     }
   }, [activeTitle, onWindowSeen]);
 
-  const buttonsDisabled = debugSelected
+  useEffect(() => {
+    if (!activeWindow) {
+      setHasFittingCalibration(false);
+      return;
+    }
+    let active = true;
+    ipc.loadCalibration(activeWindow.title, testLevel).then(
+      (cal) => {
+        if (!active) return;
+        setHasFittingCalibration(calibrationFitsWindow(cal, activeWindow));
+      },
+      () => {
+        if (active) setHasFittingCalibration(false);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [activeWindow, testLevel]);
+
+  useEffect(() => {
+    const offProgress = onRecordingProgress((p) => {
+      setRecording({
+        state: "recording",
+        frames: p.frames,
+        folder: p.folder,
+      });
+    });
+    const offFinished = onRecordingFinished((done) => {
+      setRecording({
+        state: "finished",
+        frames: done.frames,
+        folder: done.folder,
+        reason: done.reason,
+      });
+      if (done.reason === "windowClosed" && !debugSelectedRef.current) {
+        pollerRef.current?.markOffline();
+      }
+    });
+    return () => {
+      offProgress();
+      offFinished();
+    };
+  }, []);
+
+  const actionsDisabled = debugSelected
     ? false
     : actionsDisabledForStatus(gameStatus);
+
+  const btnStates = computeGameCardButtonStates({
+    actionsDisabled,
+    hasWindow: activeWindow !== null,
+    hasFittingCalibration,
+    savingTestFrame: saveTest.state === "saving",
+    recording,
+  });
 
   function handleSaveTestFrame() {
     if (!activeWindow) return;
     setSaveTest({ state: "saving" });
+    setRecording((cur) => (cur.state === "finished" ? { state: "idle" } : cur));
     ipc.saveTestFrame(activeWindow.id, testLevel).then(
       (result) => setSaveTest({ state: "saved", result }),
       (error: unknown) => {
@@ -118,6 +185,28 @@ export function WindowPicker({
         }
       },
     );
+  }
+
+  function handleStartRecording() {
+    if (!activeWindow) return;
+    setSaveTest({ state: "idle" });
+    setRecording({ state: "starting" });
+    ipc.startRecording(activeWindow.id, testLevel).then(
+      ({ folder }) => {
+        setRecording((cur) =>
+          cur.state === "starting"
+            ? { state: "recording", frames: 0, folder }
+            : cur,
+        );
+      },
+      (error: unknown) => {
+        setRecording({ state: "error", error });
+      },
+    );
+  }
+
+  function handleStopRecording() {
+    void ipc.stopRecording();
   }
 
   return (
@@ -168,12 +257,53 @@ export function WindowPicker({
 
         <footer className="card-foot">
           <div className="foot-status">
-            {saveTest.state === "saving" && (
+            {recording.state === "starting" && (
               <span className="muted" role="status">
-                {t("savingTestFrame")}
+                {t("recordingStarting")}
               </span>
             )}
-            {saveTest.state === "saved" && (
+            {recording.state === "recording" && (
+              <span className="muted" role="status">
+                {t("recordingProgress", { frames: recording.frames })}
+              </span>
+            )}
+            {recording.state === "finished" && (
+              <span
+                className={
+                  recording.reason === "error" ||
+                  recording.reason === "windowClosed"
+                    ? "error-note path-note"
+                    : "muted path-note"
+                }
+                role="status"
+              >
+                {t(
+                  recording.reason === "capReached"
+                    ? "recordingFinishedCap"
+                    : recording.reason === "windowClosed"
+                      ? "recordingFinishedWindowClosed"
+                      : recording.reason === "error"
+                        ? "recordingFinishedError"
+                        : "recordingFinishedStopped",
+                  {
+                    frames: recording.frames,
+                    folder: recording.folder,
+                  },
+                )}
+              </span>
+            )}
+            {recording.state === "error" && (
+              <span className="error-note" role="alert">
+                {formatCommandError(recording.error, t)}
+              </span>
+            )}
+            {(recording.state === "idle" || recording.state === "finished") &&
+              saveTest.state === "saving" && (
+                <span className="muted" role="status">
+                  {t("savingTestFrame")}
+                </span>
+              )}
+            {recording.state === "idle" && saveTest.state === "saved" && (
               <span className="muted path-note" role="status">
                 {saveTest.result.waitedMs !== null
                   ? t("savedTestFrameStill", {
@@ -189,16 +319,20 @@ export function WindowPicker({
                     })}
               </span>
             )}
-            {saveTest.state === "error" && (
+            {recording.state === "idle" && saveTest.state === "error" && (
               <span className="error-note" role="alert">
                 {formatCommandError(saveTest.error, t)}
               </span>
             )}
-            {saveTest.state === "idle" && activeWindow && (
-              <span className="muted" role="status">
-                {t("selected", { title: activeWindow.title })}
-              </span>
-            )}
+            {recording.state === "idle" &&
+              saveTest.state === "idle" &&
+              activeWindow && (
+                <span className="muted" role="status">
+                  {hasFittingCalibration
+                    ? t("selected", { title: activeWindow.title })
+                    : t("recordNeedsCalibration", { level: testLevel })}
+                </span>
+              )}
           </div>
           <div className="foot-actions">
             <div
@@ -209,13 +343,22 @@ export function WindowPicker({
               {(["L1", "L2"] as const).map((lvl) => (
                 <label
                   key={lvl}
-                  className={testLevel === lvl ? "pill active" : "pill"}
+                  className={
+                    testLevel === lvl
+                      ? btnStates.levelSwitchDisabled
+                        ? "pill active disabled"
+                        : "pill active"
+                      : btnStates.levelSwitchDisabled
+                        ? "pill disabled"
+                        : "pill"
+                  }
                 >
                   <input
                     type="radio"
                     name="test-frame-level"
                     value={lvl}
                     checked={testLevel === lvl}
+                    disabled={btnStates.levelSwitchDisabled}
                     onChange={() => onTestLevelChange(lvl)}
                   />
                   <span>
@@ -228,15 +371,37 @@ export function WindowPicker({
             </div>
             <button
               type="button"
-              disabled={buttonsDisabled || saveTest.state === "saving"}
+              disabled={btnStates.saveTestDisabled}
               onClick={handleSaveTestFrame}
             >
               {t("saveTestFrame")}
             </button>
+            {btnStates.showStopButton ? (
+              <button
+                type="button"
+                className="danger"
+                onClick={handleStopRecording}
+              >
+                {t("stopRecording")}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={btnStates.recordDisabled}
+                title={
+                  !actionsDisabled && activeWindow && !hasFittingCalibration
+                    ? t("recordNeedsCalibration", { level: testLevel })
+                    : undefined
+                }
+                onClick={handleStartRecording}
+              >
+                {t("recordFrames")}
+              </button>
+            )}
             <button
               type="button"
               className="primary"
-              disabled={buttonsDisabled || !activeWindow}
+              disabled={btnStates.continueDisabled}
               onClick={() => activeWindow && onCalibrate(activeWindow)}
             >
               {t("continue")}

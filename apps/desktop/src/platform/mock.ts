@@ -61,12 +61,48 @@ function mockMapSvgDataUrl(
 let activeWindows = [...MOCK_WINDOWS];
 let mockGameProcessName = "DarkWar.exe";
 let mockTestFrameLevel: "L1" | "L2" | null = null;
+const mockListeners = new Map<string, Set<(payload: unknown) => void>>();
+
+interface MockRecordingSession {
+  folder: string;
+  frames: number;
+  timer: ReturnType<typeof setInterval>;
+}
+let mockRecording: MockRecordingSession | null = null;
+
+function emitMockEvent(event: string, payload: unknown) {
+  const handlersForEvent = mockListeners.get(event);
+  if (!handlersForEvent) return;
+  for (const handler of [...handlersForEvent]) {
+    handler(payload);
+  }
+}
+
+function finishMockRecording(
+  reason: "stopped" | "capReached" | "windowClosed" | "error",
+) {
+  if (!mockRecording) return;
+  const session = mockRecording;
+  mockRecording = null;
+  clearInterval(session.timer);
+  emitMockEvent("recording-finished", {
+    kind: "recording-finished",
+    frames: session.frames,
+    folder: session.folder,
+    reason,
+  });
+}
 
 export function setMockWindows(windows: typeof MOCK_WINDOWS) {
   activeWindows = [...windows];
 }
 
 export function resetMockState() {
+  if (mockRecording) {
+    clearInterval(mockRecording.timer);
+    mockRecording = null;
+  }
+  mockListeners.clear();
   activeWindows = [...MOCK_WINDOWS];
   mockGameProcessName = "DarkWar.exe";
   mockTestFrameLevel = null;
@@ -212,6 +248,48 @@ const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
     const level = typeof args?.level === "string" ? args.level : "";
     return mockCalibrations.get(calKey(title, level)) ?? null;
   },
+  start_recording: (args) => {
+    if (mockRecording) {
+      throw { code: "invalid", message: "recording is already running" };
+    }
+    const id = typeof args?.windowId === "string" ? args.windowId : "";
+    const level: "L1" | "L2" = args?.level === "L1" ? "L1" : "L2";
+    const win = activeWindows.find((w) => w.id === id);
+    if (!win) {
+      throw { code: "invalid", message: `mock: unknown window ${id}` };
+    }
+    const cal = mockCalibrations.get(calKey(win.title, level));
+    const fits =
+      cal &&
+      cal.clientSize.width === win.clientSize.width &&
+      cal.clientSize.height === win.clientSize.height;
+    if (!fits) {
+      throw {
+        code: "invalid",
+        message: `no fitting ${level} calibration for ${win.title}`,
+      };
+    }
+    mockTestFrameLevel = level;
+    const folder = `recordings/mock-20261204-120000_${level}`;
+    const timer = setInterval(() => {
+      if (!mockRecording) return;
+      mockRecording.frames += 1;
+      emitMockEvent("recording-progress", {
+        kind: "recording-progress",
+        frames: mockRecording.frames,
+        folder: mockRecording.folder,
+      });
+      if (mockRecording.frames >= 300) {
+        finishMockRecording("capReached");
+      }
+    }, 250);
+    mockRecording = { folder, frames: 0, timer };
+    return { folder };
+  },
+  stop_recording: () => {
+    finishMockRecording("stopped");
+    return undefined;
+  },
   stitch: (args) => {
     const id = typeof args?.captureId === "string" ? args.captureId : "";
     if (!id || id.includes("/") || id.includes("\\") || id.includes("..")) {
@@ -243,5 +321,16 @@ export const mockPlatform: Platform = {
     }
     return handler(args) as T;
   },
-  listen: () => () => {},
+  listen: <T>(event: string, handler: (payload: T) => void) => {
+    let set = mockListeners.get(event);
+    if (!set) {
+      set = new Set();
+      mockListeners.set(event, set);
+    }
+    const wrapped = (payload: unknown) => handler(payload as T);
+    set.add(wrapped);
+    return () => {
+      set?.delete(wrapped);
+    };
+  },
 };

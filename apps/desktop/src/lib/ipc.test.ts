@@ -1,6 +1,20 @@
-import { describe, expect, it } from "vitest";
-import { backendAvailable, ipc, isCommandError } from "./ipc";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetMockState } from "../platform/mock";
+import {
+  backendAvailable,
+  ipc,
+  isCommandError,
+  onRecordingFinished,
+  onRecordingProgress,
+  type RecordingFinished,
+  type RecordingProgress,
+} from "./ipc";
 import { translate } from "./strings";
+
+afterEach(() => {
+  vi.useRealTimers();
+  resetMockState();
+});
 
 describe("ipc on the mock platform", () => {
   it("is not connected to a backend in tests", () => {
@@ -116,6 +130,61 @@ describe("ipc on the mock platform", () => {
       (e: unknown) => e,
     );
     expect(isCommandError(badOpen) && badOpen.code).toBe("invalid");
+  });
+
+  it("streams mock recording events and stops on stopRecording", async () => {
+    const windows = await ipc.listWindows();
+    vi.useFakeTimers();
+    // Wait for mock invoke delay under fake timers isn't needed if we advance timers:
+    const progressEvents: RecordingProgress[] = [];
+    const finishedEvents: RecordingFinished[] = [];
+    const offProg = onRecordingProgress((p) => progressEvents.push(p));
+    const offDone = onRecordingFinished((d) => finishedEvents.push(d));
+
+    const calPromise = ipc.saveCalibration({
+      windowId: windows[0].id,
+      level: "L2",
+      crop: { origin: { x: 60, y: 80 }, size: { width: 760, height: 800 } },
+    });
+    await vi.advanceTimersByTimeAsync(350);
+    await calPromise;
+
+    // Starting on uncalibrated L1 rejects.
+    const uncalErrPromise = ipc.startRecording(windows[0].id, "L1").then(
+      () => null,
+      (e: unknown) => e,
+    );
+    await vi.advanceTimersByTimeAsync(350);
+    const uncalErr = await uncalErrPromise;
+    expect(isCommandError(uncalErr) && uncalErr.code).toBe("invalid");
+
+    const startPromise = ipc.startRecording(windows[0].id, "L2");
+    await vi.advanceTimersByTimeAsync(350);
+    const started = await startPromise;
+    expect(started.folder).toContain("_L2");
+
+    await vi.advanceTimersByTimeAsync(550);
+    expect(progressEvents.length).toBeGreaterThanOrEqual(2);
+    expect(progressEvents[progressEvents.length - 1]).toEqual({
+      kind: "recording-progress",
+      frames: progressEvents.length,
+      folder: started.folder,
+    });
+
+    const stopPromise = ipc.stopRecording();
+    await vi.advanceTimersByTimeAsync(350);
+    await stopPromise;
+
+    expect(finishedEvents).toHaveLength(1);
+    expect(finishedEvents[0]).toEqual({
+      kind: "recording-finished",
+      frames: progressEvents.length,
+      folder: started.folder,
+      reason: "stopped",
+    });
+
+    offProg();
+    offDone();
   });
 
   it("rejects unbuilt commands with a not_implemented CommandError", async () => {
