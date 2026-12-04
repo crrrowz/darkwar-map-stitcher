@@ -21,11 +21,13 @@ apps/desktop            Tauri 2 shell (src-tauri) + React/TypeScript UI (src)
 Needs Rust (stable), Node 20+ and pnpm (`npx pnpm@latest` works too).
 
 ```powershell
-cd apps/desktop
-pnpm install
+pnpm --dir apps/desktop install   # once
 pnpm dev:web      # UI only, in the browser, on mock data: http://localhost:1420
 pnpm tauri dev    # the desktop app (compiles Rust)
 ```
+
+These work from the repo root (the root `package.json` forwards them to `apps/desktop`) or
+from inside `apps/desktop`.
 
 ## Checks
 
