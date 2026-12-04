@@ -3,10 +3,11 @@ use std::time::Duration;
 
 use mapstitch_core::{Error, Frame, Rect, Result, Size};
 use windows::Graphics::Capture::{
-    Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
+use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{HMODULE, HWND, POINT, RECT, RPC_E_CHANGED_MODE};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
@@ -60,19 +61,342 @@ pub(crate) fn query_client_size(window_id: &str) -> Result<Size> {
     hwnd_client_size(hwnd)
 }
 
-pub(crate) fn grab_window_region(window_id: &str, region: Rect) -> Result<Frame> {
+pub(crate) fn drain_newest<T, E, F, C>(mut try_next: F, mut close_old: C) -> Option<T>
+where
+    F: FnMut() -> std::result::Result<T, E>,
+    C: FnMut(T),
+{
+    let mut latest = None;
+    while let Ok(next) = try_next() {
+        if let Some(prev) = latest.replace(next) {
+            close_old(prev);
+        }
+    }
+    latest
+}
+
+pub(crate) fn pool_needs_recreate(current: (i32, i32), next: (i32, i32)) -> bool {
+    current != next
+}
+
+pub(crate) struct WgcSession {
+    hwnd: HWND,
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    winrt_device: IDirect3DDevice,
+    item: GraphicsCaptureItem,
+    item_size: SizeInt32,
+    pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+    staging: Option<(Size, ID3D11Texture2D)>,
+    last_frame: Option<(Rect, Frame)>,
+    _ro_guard: RoGuard,
+}
+
+impl Drop for WgcSession {
+    fn drop(&mut self) {
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
+    }
+}
+
+impl WgcSession {
+    fn open(hwnd: HWND) -> Result<Self> {
+        let supported = GraphicsCaptureSession::IsSupported()
+            .map_err(|e| Error::Port(format!("WGC IsSupported failed: {e}")))?;
+        if !supported {
+            return Err(Error::Port(
+                "Windows Graphics Capture is not supported".into(),
+            ));
+        }
+
+        // SAFETY: Initialize WinRT on this thread (or accept an already-initialized apartment).
+        let ro_guard = match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
+            Ok(()) => RoGuard(true),
+            Err(e) if e.code() == RPC_E_CHANGED_MODE => RoGuard(false),
+            Err(e) => return Err(Error::Port(format!("RoInitialize failed: {e}"))),
+        };
+
+        let interop: IGraphicsCaptureItemInterop =
+            windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(
+                |e| Error::Port(format!("IGraphicsCaptureItemInterop factory failed: {e}")),
+            )?;
+
+        // SAFETY: `hwnd` is a valid non-minimized window handle.
+        let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd) }
+            .map_err(|e| Error::Port(format!("CreateForWindow failed: {e}")))?;
+        let item_size = item
+            .Size()
+            .map_err(|e| Error::Port(format!("GraphicsCaptureItem::Size failed: {e}")))?;
+        if item_size.Width <= 0 || item_size.Height <= 0 {
+            return Err(Error::Port("WGC item has empty size".into()));
+        }
+
+        let (device, context) = create_d3d11_device()?;
+        let dxgi_device: IDXGIDevice = device
+            .cast()
+            .map_err(|e| Error::Port(format!("IDXGIDevice cast failed: {e}")))?;
+        // SAFETY: `dxgi_device` is a valid D3D11 DXGI device.
+        let inspectable =
+            unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device) }.map_err(|e| {
+                Error::Port(format!("CreateDirect3D11DeviceFromDXGIDevice failed: {e}"))
+            })?;
+        let winrt_device: IDirect3DDevice = inspectable
+            .cast()
+            .map_err(|e| Error::Port(format!("IDirect3DDevice cast failed: {e}")))?;
+
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+            &winrt_device,
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            2,
+            item_size,
+        )
+        .map_err(|e| Error::Port(format!("CreateFreeThreaded failed: {e}")))?;
+
+        let session = pool
+            .CreateCaptureSession(&item)
+            .map_err(|e| Error::Port(format!("CreateCaptureSession failed: {e}")))?;
+        let _ = session.SetIsBorderRequired(false);
+        let _ = session.SetIsCursorCaptureEnabled(false);
+
+        let wgc = Self {
+            hwnd,
+            device,
+            context,
+            winrt_device,
+            item,
+            item_size,
+            pool,
+            session,
+            staging: None,
+            last_frame: None,
+            _ro_guard: ro_guard,
+        };
+
+        wgc.session
+            .StartCapture()
+            .map_err(|e| Error::Port(format!("StartCapture failed: {e}")))?;
+
+        Ok(wgc)
+    }
+
+    fn drain_newest_frame(&self) -> Option<Direct3D11CaptureFrame> {
+        drain_newest(
+            || self.pool.TryGetNextFrame(),
+            |old| {
+                let _ = old.Close();
+            },
+        )
+    }
+
+    fn grab(&mut self, region: Rect) -> Result<Frame> {
+        let current_size = self
+            .item
+            .Size()
+            .map_err(|e| Error::Port(format!("GraphicsCaptureItem::Size failed: {e}")))?;
+        if current_size.Width <= 0 || current_size.Height <= 0 {
+            return Err(Error::Port("WGC item has empty size".into()));
+        }
+        if pool_needs_recreate(
+            (self.item_size.Width, self.item_size.Height),
+            (current_size.Width, current_size.Height),
+        ) {
+            self.pool
+                .Recreate(
+                    &self.winrt_device,
+                    DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                    2,
+                    current_size,
+                )
+                .map_err(|e| Error::Port(format!("WGC pool Recreate failed: {e}")))?;
+            self.item_size = current_size;
+            self.last_frame = None;
+        }
+
+        let mut frame = self.drain_newest_frame();
+        if frame.is_none() {
+            let can_reuse_last = self.last_frame.as_ref().is_some_and(|(r, _)| *r == region);
+            let (attempts, step_ms) = if can_reuse_last { (7, 5) } else { (80, 10) };
+            for _ in 0..attempts {
+                std::thread::sleep(Duration::from_millis(step_ms));
+                if let Some(f) = self.drain_newest_frame() {
+                    frame = Some(f);
+                    break;
+                }
+            }
+        }
+
+        let Some(frame) = frame else {
+            if let Some((cached_region, cached_frame)) = &self.last_frame
+                && *cached_region == region
+            {
+                return Ok(cached_frame.clone());
+            }
+            return Err(Error::Port("WGC timed out waiting for frame".into()));
+        };
+
+        let result = self.readback_frame(&frame, region);
+        let _ = frame.Close();
+        if let Ok(ref out) = result {
+            self.last_frame = Some((region, out.clone()));
+        }
+        result
+    }
+
+    fn readback_frame(&mut self, frame: &Direct3D11CaptureFrame, region: Rect) -> Result<Frame> {
+        let surface = frame
+            .Surface()
+            .map_err(|e| Error::Port(format!("WGC frame Surface failed: {e}")))?;
+        let access: IDirect3DDxgiInterfaceAccess = surface
+            .cast()
+            .map_err(|e| Error::Port(format!("IDirect3DDxgiInterfaceAccess cast failed: {e}")))?;
+        // SAFETY: Retrieves the underlying D3D11 texture from the WinRT capture surface.
+        let src_tex: ID3D11Texture2D = unsafe { access.GetInterface() }
+            .map_err(|e| Error::Port(format!("GetInterface<ID3D11Texture2D> failed: {e}")))?;
+
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: Valid `ID3D11Texture2D`.
+        unsafe { src_tex.GetDesc(&mut desc) };
+
+        let (win_x, win_y) = capture_origin_for_texture(self.hwnd, desc.Width, desc.Height)?;
+        let mut client_tl = POINT { x: 0, y: 0 };
+        // SAFETY: `self.hwnd` is valid.
+        if !unsafe { ClientToScreen(self.hwnd, &mut client_tl) }.as_bool() {
+            return Err(Error::Port("ClientToScreen failed".into()));
+        }
+
+        let src_x = (client_tl.x - win_x) + region.origin.x;
+        let src_y = (client_tl.y - win_y) + region.origin.y;
+        if src_x < 0
+            || src_y < 0
+            || (src_x as u32) + region.size.width > desc.Width
+            || (src_y as u32) + region.size.height > desc.Height
+        {
+            return Err(Error::Port(
+                "WGC texture bounds do not contain the requested client region".into(),
+            ));
+        }
+
+        let staging = match &self.staging {
+            Some((sz, tex)) if *sz == region.size => tex.clone(),
+            _ => {
+                let staging_desc = D3D11_TEXTURE2D_DESC {
+                    Width: region.size.width,
+                    Height: region.size.height,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_STAGING,
+                    BindFlags: 0,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    MiscFlags: 0,
+                };
+                let mut created: Option<ID3D11Texture2D> = None;
+                // SAFETY: Creates a CPU-readable staging texture of `region.size`.
+                unsafe {
+                    self.device
+                        .CreateTexture2D(&staging_desc, None, Some(&mut created))
+                }
+                .map_err(|e| Error::Port(format!("CreateTexture2D staging failed: {e}")))?;
+                let tex = created.ok_or_else(|| Error::Port("staging texture was None".into()))?;
+                self.staging = Some((region.size, tex.clone()));
+                tex
+            }
+        };
+
+        let src_box = D3D11_BOX {
+            left: src_x as u32,
+            top: src_y as u32,
+            front: 0,
+            right: src_x as u32 + region.size.width,
+            bottom: src_y as u32 + region.size.height,
+            back: 1,
+        };
+        // SAFETY: Copies the validated sub-box from `src_tex` into `staging`.
+        unsafe {
+            self.context
+                .CopySubresourceRegion(&staging, 0, 0, 0, 0, &src_tex, 0, Some(&src_box));
+        }
+
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: Maps `staging` for CPU read access.
+        unsafe {
+            self.context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+        }
+        .map_err(|e| Error::Port(format!("D3D11 Map failed: {e}")))?;
+        let _map_guard = MappedGuard {
+            context: &self.context,
+            resource: &staging,
+        };
+
+        let pitch = mapped.RowPitch as usize;
+        let row_bytes = region.size.width as usize * Frame::BYTES_PER_PIXEL;
+        if pitch < row_bytes || mapped.pData.is_null() {
+            return Err(Error::Port("invalid mapped D3D11 row pitch".into()));
+        }
+
+        let height = region.size.height as usize;
+        let mut pixels = vec![0u8; row_bytes * height];
+        let src_base = mapped.pData as *const u8;
+        for y in 0..height {
+            // SAFETY: `y * pitch + row_bytes` lies within the mapped staging surface.
+            let src_row = unsafe { std::slice::from_raw_parts(src_base.add(y * pitch), row_bytes) };
+            let dst_start = y * row_bytes;
+            pixels[dst_start..dst_start + row_bytes].copy_from_slice(src_row);
+        }
+
+        Frame::new(region.size, row_bytes, pixels)
+    }
+}
+
+pub(crate) fn grab_window_region_with_session(
+    window_id: &str,
+    region: Rect,
+    session: &mut Option<WgcSession>,
+) -> Result<Frame> {
     let hwnd = validated_live_hwnd(window_id)?;
     let client_size = hwnd_client_size(hwnd)?;
     validate_capture_region(client_size, region)?;
 
-    match capture_wgc(hwnd, region) {
-        Ok(frame) => Ok(frame),
-        Err(wgc_err) => capture_print_window(hwnd, client_size, region).map_err(|pw_err| {
-            Error::Port(format!(
-                "capture failed (WGC: {wgc_err}; PrintWindow fallback: {pw_err})"
-            ))
-        }),
+    let wgc_err = match grab_with_reused_wgc(hwnd, region, session) {
+        Ok(frame) => return Ok(frame),
+        Err(err) => err,
+    };
+
+    // Session may have gone stale (e.g., device lost or window recreated); reopen once.
+    *session = None;
+    let retry_err = match grab_with_reused_wgc(hwnd, region, session) {
+        Ok(frame) => return Ok(frame),
+        Err(err) => err,
+    };
+    *session = None;
+
+    capture_print_window(hwnd, client_size, region).map_err(|pw_err| {
+        Error::Port(format!(
+            "capture failed (WGC: {wgc_err}; retry: {retry_err}; PrintWindow fallback: {pw_err})"
+        ))
+    })
+}
+
+fn grab_with_reused_wgc(
+    hwnd: HWND,
+    region: Rect,
+    session: &mut Option<WgcSession>,
+) -> Result<Frame> {
+    if let Some(existing) = session.as_ref()
+        && existing.hwnd != hwnd
+    {
+        *session = None;
     }
+    if session.is_none() {
+        *session = Some(WgcSession::open(hwnd)?);
+    }
+    session.as_mut().expect("session initialized").grab(region)
 }
 
 pub(crate) fn validated_live_hwnd(window_id: &str) -> Result<HWND> {
@@ -92,7 +416,7 @@ pub(crate) fn validated_live_hwnd(window_id: &str) -> Result<HWND> {
     Ok(hwnd)
 }
 
-fn hwnd_client_size(hwnd: HWND) -> Result<Size> {
+pub(crate) fn hwnd_client_size(hwnd: HWND) -> Result<Size> {
     let mut rect = RECT::default();
     // SAFETY: `hwnd` is a verified window handle.
     unsafe { GetClientRect(hwnd, &mut rect) }
@@ -113,21 +437,6 @@ impl Drop for RoGuard {
     }
 }
 
-struct WgcCleanup {
-    session: Option<GraphicsCaptureSession>,
-    pool: Option<Direct3D11CaptureFramePool>,
-}
-impl Drop for WgcCleanup {
-    fn drop(&mut self) {
-        if let Some(session) = self.session.take() {
-            let _ = session.Close();
-        }
-        if let Some(pool) = self.pool.take() {
-            let _ = pool.Close();
-        }
-    }
-}
-
 struct MappedGuard<'a> {
     context: &'a ID3D11DeviceContext,
     resource: &'a ID3D11Texture2D,
@@ -137,184 +446,6 @@ impl Drop for MappedGuard<'_> {
         // SAFETY: Matches a successful `ID3D11DeviceContext::Map` on `resource`.
         unsafe { self.context.Unmap(self.resource, 0) };
     }
-}
-
-fn capture_wgc(hwnd: HWND, region: Rect) -> Result<Frame> {
-    let supported = GraphicsCaptureSession::IsSupported()
-        .map_err(|e| Error::Port(format!("WGC IsSupported failed: {e}")))?;
-    if !supported {
-        return Err(Error::Port(
-            "Windows Graphics Capture is not supported".into(),
-        ));
-    }
-
-    // SAFETY: Initialize WinRT on this thread (or accept an already-initialized apartment).
-    let ro_guard = match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
-        Ok(()) => RoGuard(true),
-        Err(e) if e.code() == RPC_E_CHANGED_MODE => RoGuard(false),
-        Err(e) => return Err(Error::Port(format!("RoInitialize failed: {e}"))),
-    };
-
-    let interop: IGraphicsCaptureItemInterop =
-        windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
-            .map_err(|e| Error::Port(format!("IGraphicsCaptureItemInterop factory failed: {e}")))?;
-
-    // SAFETY: `hwnd` is a valid non-minimized window handle.
-    let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd) }
-        .map_err(|e| Error::Port(format!("CreateForWindow failed: {e}")))?;
-    let item_size = item
-        .Size()
-        .map_err(|e| Error::Port(format!("GraphicsCaptureItem::Size failed: {e}")))?;
-    if item_size.Width <= 0 || item_size.Height <= 0 {
-        return Err(Error::Port("WGC item has empty size".into()));
-    }
-
-    let (device, context) = create_d3d11_device()?;
-    let dxgi_device: IDXGIDevice = device
-        .cast()
-        .map_err(|e| Error::Port(format!("IDXGIDevice cast failed: {e}")))?;
-    // SAFETY: `dxgi_device` is a valid D3D11 DXGI device.
-    let inspectable = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device) }
-        .map_err(|e| Error::Port(format!("CreateDirect3D11DeviceFromDXGIDevice failed: {e}")))?;
-    let winrt_device: IDirect3DDevice = inspectable
-        .cast()
-        .map_err(|e| Error::Port(format!("IDirect3DDevice cast failed: {e}")))?;
-
-    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-        &winrt_device,
-        DirectXPixelFormat::B8G8R8A8UIntNormalized,
-        1,
-        item_size,
-    )
-    .map_err(|e| Error::Port(format!("CreateFreeThreaded failed: {e}")))?;
-
-    let session = pool
-        .CreateCaptureSession(&item)
-        .map_err(|e| Error::Port(format!("CreateCaptureSession failed: {e}")))?;
-    let _ = session.SetIsBorderRequired(false);
-    let _ = session.SetIsCursorCaptureEnabled(false);
-
-    let mut cleanup = WgcCleanup {
-        session: Some(session.clone()),
-        pool: Some(pool.clone()),
-    };
-
-    session
-        .StartCapture()
-        .map_err(|e| Error::Port(format!("StartCapture failed: {e}")))?;
-
-    let frame = {
-        let mut got = None;
-        for _ in 0..80 {
-            if let Ok(f) = pool.TryGetNextFrame() {
-                got = Some(f);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        got.ok_or_else(|| Error::Port("WGC timed out waiting for frame".into()))?
-    };
-
-    let surface = frame
-        .Surface()
-        .map_err(|e| Error::Port(format!("WGC frame Surface failed: {e}")))?;
-    let access: IDirect3DDxgiInterfaceAccess = surface
-        .cast()
-        .map_err(|e| Error::Port(format!("IDirect3DDxgiInterfaceAccess cast failed: {e}")))?;
-    // SAFETY: Retrieves the underlying D3D11 texture from the WinRT capture surface.
-    let src_tex: ID3D11Texture2D = unsafe { access.GetInterface() }
-        .map_err(|e| Error::Port(format!("GetInterface<ID3D11Texture2D> failed: {e}")))?;
-
-    let mut desc = D3D11_TEXTURE2D_DESC::default();
-    // SAFETY: Valid `ID3D11Texture2D`.
-    unsafe { src_tex.GetDesc(&mut desc) };
-
-    let (win_x, win_y) = capture_origin_for_texture(hwnd, desc.Width, desc.Height)?;
-    let mut client_tl = POINT { x: 0, y: 0 };
-    // SAFETY: `hwnd` is valid.
-    if !unsafe { ClientToScreen(hwnd, &mut client_tl) }.as_bool() {
-        return Err(Error::Port("ClientToScreen failed".into()));
-    }
-
-    let src_x = (client_tl.x - win_x) + region.origin.x;
-    let src_y = (client_tl.y - win_y) + region.origin.y;
-    if src_x < 0
-        || src_y < 0
-        || (src_x as u32) + region.size.width > desc.Width
-        || (src_y as u32) + region.size.height > desc.Height
-    {
-        return Err(Error::Port(
-            "WGC texture bounds do not contain the requested client region".into(),
-        ));
-    }
-
-    let staging_desc = D3D11_TEXTURE2D_DESC {
-        Width: region.size.width,
-        Height: region.size.height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
-        Usage: D3D11_USAGE_STAGING,
-        BindFlags: 0,
-        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-        MiscFlags: 0,
-    };
-
-    let mut staging: Option<ID3D11Texture2D> = None;
-    // SAFETY: Creates a CPU-readable staging texture of `region.size`.
-    unsafe { device.CreateTexture2D(&staging_desc, None, Some(&mut staging)) }
-        .map_err(|e| Error::Port(format!("CreateTexture2D staging failed: {e}")))?;
-    let staging = staging.ok_or_else(|| Error::Port("staging texture was None".into()))?;
-
-    let src_box = D3D11_BOX {
-        left: src_x as u32,
-        top: src_y as u32,
-        front: 0,
-        right: src_x as u32 + region.size.width,
-        bottom: src_y as u32 + region.size.height,
-        back: 1,
-    };
-    // SAFETY: Copies the validated sub-box from `src_tex` into `staging`.
-    unsafe {
-        context.CopySubresourceRegion(&staging, 0, 0, 0, 0, &src_tex, 0, Some(&src_box));
-    }
-
-    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-    // SAFETY: Maps `staging` for CPU read access.
-    unsafe { context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }
-        .map_err(|e| Error::Port(format!("D3D11 Map failed: {e}")))?;
-    let _map_guard = MappedGuard {
-        context: &context,
-        resource: &staging,
-    };
-
-    let pitch = mapped.RowPitch as usize;
-    let row_bytes = region.size.width as usize * Frame::BYTES_PER_PIXEL;
-    if pitch < row_bytes || mapped.pData.is_null() {
-        return Err(Error::Port("invalid mapped D3D11 row pitch".into()));
-    }
-
-    let height = region.size.height as usize;
-    let mut pixels = vec![0u8; row_bytes * height];
-    let src_base = mapped.pData as *const u8;
-    for y in 0..height {
-        // SAFETY: `y * pitch + row_bytes` lies within the mapped staging surface.
-        let src_row = unsafe { std::slice::from_raw_parts(src_base.add(y * pitch), row_bytes) };
-        let dst_start = y * row_bytes;
-        pixels[dst_start..dst_start + row_bytes].copy_from_slice(src_row);
-    }
-
-    drop(_map_guard);
-    let _ = frame.Close();
-    drop(cleanup.session.take().map(|s| s.Close()));
-    drop(cleanup.pool.take().map(|p| p.Close()));
-    drop(ro_guard);
-
-    Frame::new(region.size, row_bytes, pixels)
 }
 
 fn create_d3d11_device() -> Result<(ID3D11Device, ID3D11DeviceContext)> {
@@ -580,5 +711,29 @@ mod tests {
         let client = Size::new(1280, 720);
         assert!(validate_capture_region(client, Rect::new(0, 0, 1280, 720)).is_ok());
         assert!(validate_capture_region(client, Rect::new(100, 50, 800, 600)).is_ok());
+    }
+
+    #[test]
+    fn drain_newest_discards_older_frames_and_keeps_latest() {
+        let mut queue = std::collections::VecDeque::from([10u32, 20, 30]);
+        let mut closed = Vec::new();
+        let got = drain_newest(|| queue.pop_front().ok_or(()), |old| closed.push(old));
+        assert_eq!(got, Some(30));
+        assert_eq!(closed, vec![10, 20]);
+
+        let mut empty = std::collections::VecDeque::<u32>::new();
+        let mut closed_empty = Vec::new();
+        assert_eq!(
+            drain_newest(|| empty.pop_front().ok_or(()), |old| closed_empty.push(old)),
+            None
+        );
+        assert!(closed_empty.is_empty());
+    }
+
+    #[test]
+    fn detects_wgc_item_resize() {
+        assert!(!pool_needs_recreate((900, 979), (900, 979)));
+        assert!(pool_needs_recreate((900, 979), (901, 979)));
+        assert!(pool_needs_recreate((900, 979), (900, 980)));
     }
 }

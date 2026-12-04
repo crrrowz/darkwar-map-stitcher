@@ -5,6 +5,7 @@ use crate::frame::Frame;
 use crate::geometry::Size;
 
 pub const MAX_PREVIEW_WIDTH: u32 = 1280;
+pub const MAX_LIVE_PREVIEW_WIDTH: u32 = 480;
 
 /// Encoded preview image ready for `<img src="...">` in the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,13 +19,19 @@ pub struct PreviewImage {
 
 /// Downscales `frame` by an integer factor so width <= `MAX_PREVIEW_WIDTH` and encodes a BMP data URL.
 pub fn encode_preview(frame: &Frame) -> Result<PreviewImage> {
+    encode_preview_max_width(frame, MAX_PREVIEW_WIDTH)
+}
+
+/// Downscales `frame` by an integer factor so width <= `max_width` and encodes a BMP data URL.
+pub fn encode_preview_max_width(frame: &Frame, max_width: u32) -> Result<PreviewImage> {
     let client_size = frame.size();
     if client_size.is_empty() {
         return Err(Error::Invalid(
             "cannot build preview of an empty frame".into(),
         ));
     }
-    let scale = client_size.width.div_ceil(MAX_PREVIEW_WIDTH).max(1);
+    let cap = max_width.max(1);
+    let scale = client_size.width.div_ceil(cap).max(1);
     let scaled = frame.downscale(scale)?;
     let bmp = encode_bmp(&scaled);
     let data_url = format!("data:image/bmp;base64,{}", encode_base64(&bmp));

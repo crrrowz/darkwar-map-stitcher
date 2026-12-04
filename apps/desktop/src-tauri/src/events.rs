@@ -1,6 +1,7 @@
 //! `EventSink` adapter: forwards core events to the webview under their names
 //! (`capture-progress`, `capture-finished`, `stitch-progress`,
-//! `recording-progress`, `recording-finished`).
+//! `recording-progress`, `recording-finished`,
+//! `survey-preview`, `survey-progress`, `survey-finished`).
 
 use mapstitch_core::{CoreEvent, EventSink};
 use tauri::{AppHandle, Emitter};

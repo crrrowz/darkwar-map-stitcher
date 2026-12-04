@@ -1,0 +1,603 @@
+//! Pure map-survey runner: measures full width and height by dragging inside the crop,
+//! tracking frame-to-frame offsets, checking scale against the reference frame, and stopping
+//! safely on edges, unconfident matches, or user/safety stop signals.
+
+use serde::{Deserialize, Serialize};
+
+use crate::drag::{DEFAULT_DRAG_MARGIN_PX, inner_crop_bounds};
+use crate::error::{Error, Result};
+use crate::frame::Frame;
+use crate::geometry::{Point, Rect};
+use crate::ports::{Clock, CoreEvent, Drag, EventSink, FrameSource, Pointer};
+use crate::preview::{MAX_LIVE_PREVIEW_WIDTH, encode_preview_max_width};
+use crate::scale::{ScaleCheck, ScaleStatus, check_scale};
+use crate::still::{StillOptions, frame_difference};
+use crate::tracker::{Tracker, TrackerOptions};
+
+pub const DEFAULT_SURVEY_STROKE_FRACTION: f32 = 0.55;
+pub const DEFAULT_SURVEY_MOVE_MS: u32 = 350;
+pub const DEFAULT_SURVEY_HOLD_MS: u32 = 150;
+pub const DEFAULT_EDGE_TOLERANCE_PX: u32 = 4;
+pub const DEFAULT_PREVIEW_INTERVAL_MS: u64 = 200;
+pub const DEFAULT_SURVEY_MAX_STROKES: u32 = 250;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SurveyAxis {
+    Width,
+    Height,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SurveyPhase {
+    SeekingEdge,
+    Measuring,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SurveyStopReason {
+    EdgeReached,
+    EdgeReachedOrUnsure,
+    ZoomChanged,
+    Stopped,
+    Hotkey,
+    FocusLost,
+    CursorMoved,
+    WindowClosed,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SurveyPassOptions {
+    pub crop: Rect,
+    pub axis: SurveyAxis,
+    pub seek_start_edge: bool,
+    pub drag_margin_px: u32,
+    pub stroke_fraction: f32,
+    pub move_ms: u32,
+    pub hold_ms: u32,
+    pub edge_tolerance_px: u32,
+    pub still_opts: StillOptions,
+    pub preview_interval_ms: u64,
+    pub max_strokes: u32,
+}
+
+impl SurveyPassOptions {
+    pub fn new(crop: Rect, axis: SurveyAxis) -> Self {
+        Self {
+            crop,
+            axis,
+            seek_start_edge: true,
+            drag_margin_px: DEFAULT_DRAG_MARGIN_PX,
+            stroke_fraction: DEFAULT_SURVEY_STROKE_FRACTION,
+            move_ms: DEFAULT_SURVEY_MOVE_MS,
+            hold_ms: DEFAULT_SURVEY_HOLD_MS,
+            edge_tolerance_px: DEFAULT_EDGE_TOLERANCE_PX,
+            still_opts: StillOptions::default(),
+            preview_interval_ms: DEFAULT_PREVIEW_INTERVAL_MS,
+            max_strokes: DEFAULT_SURVEY_MAX_STROKES,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SurveyPassResult {
+    pub axis: SurveyAxis,
+    pub total_px: u32,
+    pub measured_span_px: u32,
+    pub has_measurement: bool,
+    pub partial: bool,
+    pub strokes: u32,
+    pub duration_ms: u64,
+    pub reason: SurveyStopReason,
+    pub reference_frame: Option<Frame>,
+    pub scale_check: Option<ScaleCheck>,
+}
+
+fn is_window_closed_error(err: &Error) -> bool {
+    matches!(err, Error::Invalid(msg) if msg.contains("no longer exists"))
+}
+
+fn classify_error(
+    err: &Error,
+    stop_check: &dyn Fn() -> Option<SurveyStopReason>,
+) -> SurveyStopReason {
+    if let Some(reason) = stop_check() {
+        return reason;
+    }
+    if is_window_closed_error(err) {
+        SurveyStopReason::WindowClosed
+    } else {
+        SurveyStopReason::Error
+    }
+}
+
+fn emit_preview_if_due(
+    frame: &Frame,
+    clock: &dyn Clock,
+    events: &dyn EventSink,
+    last_preview_ms: &mut Option<u64>,
+    interval_ms: u64,
+) {
+    let now = clock.now_ms();
+    let due = match *last_preview_ms {
+        None => true,
+        Some(prev) => now.saturating_sub(prev) >= interval_ms,
+    };
+    if due && let Ok(preview) = encode_preview_max_width(frame, MAX_LIVE_PREVIEW_WIDTH) {
+        *last_preview_ms = Some(now);
+        events.emit(CoreEvent::SurveyPreview {
+            data_url: preview.data_url,
+            width: preview.width,
+            height: preview.height,
+        });
+    }
+}
+
+fn wait_for_settled_frame(
+    frames: &mut dyn FrameSource,
+    region: Rect,
+    clock: &dyn Clock,
+    events: &dyn EventSink,
+    stop_check: &dyn Fn() -> Option<SurveyStopReason>,
+    opts: &SurveyPassOptions,
+    last_preview_ms: &mut Option<u64>,
+) -> std::result::Result<Frame, SurveyStopReason> {
+    if let Some(reason) = stop_check() {
+        return Err(reason);
+    }
+    let start = clock.now_ms();
+    let mut prev = frames
+        .grab(region)
+        .map_err(|e| classify_error(&e, stop_check))?;
+    emit_preview_if_due(
+        &prev,
+        clock,
+        events,
+        last_preview_ms,
+        opts.preview_interval_ms,
+    );
+
+    let interval = opts.still_opts.interval_ms.max(1);
+    loop {
+        if let Some(reason) = stop_check() {
+            return Err(reason);
+        }
+        let elapsed = clock.now_ms().saturating_sub(start);
+        if elapsed >= opts.still_opts.max_wait_ms {
+            return Err(SurveyStopReason::Error);
+        }
+        clock.sleep_ms(interval);
+        if let Some(reason) = stop_check() {
+            return Err(reason);
+        }
+        let next = frames
+            .grab(region)
+            .map_err(|e| classify_error(&e, stop_check))?;
+        emit_preview_if_due(
+            &next,
+            clock,
+            events,
+            last_preview_ms,
+            opts.preview_interval_ms,
+        );
+
+        match frame_difference(&prev, &next) {
+            Ok(diff) if diff <= opts.still_opts.threshold => return Ok(next),
+            Ok(_) => prev = next,
+            Err(e) => return Err(classify_error(&e, stop_check)),
+        }
+    }
+}
+
+fn build_axis_drag(opts: &SurveyPassOptions, safe: Rect, forward: bool) -> Drag {
+    let center = safe.center();
+    match opts.axis {
+        SurveyAxis::Width => {
+            let max_span = (safe.size.width.saturating_sub(1)) as i32;
+            let len = ((opts.crop.size.width as f32 * opts.stroke_fraction).round() as i32)
+                .clamp(16.min(max_span), max_span);
+            let left_x = (center.x - len / 2).max(safe.left());
+            let right_x = (left_x + len).min(safe.right() - 1);
+            // Moving view right (+x) drags mouse from right to left; seeking left (-x) drags left to right.
+            let (from_x, to_x) = if forward {
+                (right_x, left_x)
+            } else {
+                (left_x, right_x)
+            };
+            Drag {
+                from: Point::new(from_x, center.y),
+                to: Point::new(to_x, center.y),
+                move_ms: opts.move_ms,
+                hold_ms: opts.hold_ms,
+            }
+        }
+        SurveyAxis::Height => {
+            let max_span = (safe.size.height.saturating_sub(1)) as i32;
+            let len = ((opts.crop.size.height as f32 * opts.stroke_fraction).round() as i32)
+                .clamp(16.min(max_span), max_span);
+            let top_y = (center.y - len / 2).max(safe.top());
+            let bottom_y = (top_y + len).min(safe.bottom() - 1);
+            // Moving view down (+y) drags mouse from bottom to top; seeking up (-y) drags top to bottom.
+            let (from_y, to_y) = if forward {
+                (bottom_y, top_y)
+            } else {
+                (top_y, bottom_y)
+            };
+            Drag {
+                from: Point::new(center.x, from_y),
+                to: Point::new(center.x, to_y),
+                move_ms: opts.move_ms,
+                hold_ms: opts.hold_ms,
+            }
+        }
+    }
+}
+
+fn finish_survey(events: &dyn EventSink, result: SurveyPassResult) -> Result<SurveyPassResult> {
+    events.emit(CoreEvent::SurveyFinished {
+        axis: result.axis,
+        reason: result.reason,
+        partial: result.partial,
+        total_px: result.total_px,
+        strokes: result.strokes,
+        scale_status: result.scale_check.map(|s| s.status),
+    });
+    Ok(result)
+}
+
+/// Runs one width or height survey pass using injected ports and a stop check.
+pub fn run_survey_pass(
+    frames: &mut dyn FrameSource,
+    pointer: &mut dyn Pointer,
+    clock: &dyn Clock,
+    events: &dyn EventSink,
+    stop_check: &dyn Fn() -> Option<SurveyStopReason>,
+    reference_for_scale: Option<&Frame>,
+    opts: &SurveyPassOptions,
+) -> Result<SurveyPassResult> {
+    if opts.crop.size.width < 64 || opts.crop.size.height < 64 {
+        return Err(Error::Invalid("survey crop must be at least 64x64".into()));
+    }
+    if !opts.stroke_fraction.is_finite() || !(0.10..=0.70).contains(&opts.stroke_fraction) {
+        return Err(Error::Invalid(format!(
+            "survey stroke_fraction {} must be in 0.10..=0.70",
+            opts.stroke_fraction
+        )));
+    }
+    if opts.max_strokes == 0 {
+        return Err(Error::Invalid("survey max_strokes must be > 0".into()));
+    }
+
+    let safe = inner_crop_bounds(opts.crop, opts.drag_margin_px)?;
+    let pass_start_ms = clock.now_ms();
+    let mut last_preview_ms: Option<u64> = None;
+
+    if let Some(reason) = stop_check() {
+        return finish_survey(
+            events,
+            SurveyPassResult {
+                axis: opts.axis,
+                total_px: 0,
+                measured_span_px: 0,
+                has_measurement: false,
+                partial: false,
+                strokes: 0,
+                duration_ms: 0,
+                reason,
+                reference_frame: None,
+                scale_check: None,
+            },
+        );
+    }
+
+    let initial_frame = match frames.grab(opts.crop) {
+        Ok(f) => f,
+        Err(e) => {
+            return finish_survey(
+                events,
+                SurveyPassResult {
+                    axis: opts.axis,
+                    total_px: 0,
+                    measured_span_px: 0,
+                    has_measurement: false,
+                    partial: false,
+                    strokes: 0,
+                    duration_ms: clock.now_ms().saturating_sub(pass_start_ms),
+                    reason: classify_error(&e, stop_check),
+                    reference_frame: None,
+                    scale_check: None,
+                },
+            );
+        }
+    };
+    emit_preview_if_due(
+        &initial_frame,
+        clock,
+        events,
+        &mut last_preview_ms,
+        opts.preview_interval_ms,
+    );
+
+    let mut scale_check: Option<ScaleCheck> = None;
+    if let Some(ref_frame) = reference_for_scale {
+        let sc = check_scale(ref_frame, &initial_frame)?;
+        scale_check = Some(sc);
+        if sc.status == ScaleStatus::ZoomChanged {
+            return finish_survey(
+                events,
+                SurveyPassResult {
+                    axis: opts.axis,
+                    total_px: 0,
+                    measured_span_px: 0,
+                    has_measurement: false,
+                    partial: false,
+                    strokes: 0,
+                    duration_ms: clock.now_ms().saturating_sub(pass_start_ms),
+                    reason: SurveyStopReason::ZoomChanged,
+                    reference_frame: None,
+                    scale_check,
+                },
+            );
+        }
+    }
+
+    // Phase 1: Optional seek to start edge (left edge for width, top edge for height).
+    let mut total_strokes: u32 = 0;
+    let mut start_frame = initial_frame;
+    if opts.seek_start_edge {
+        let seek_drag = build_axis_drag(opts, safe, false);
+        let mut seek_tracker = Tracker::new(TrackerOptions::for_frame_size(opts.crop.size))?;
+        seek_tracker.feed(start_frame.clone())?;
+        let mut seek_strokes = 0u32;
+
+        while seek_strokes < opts.max_strokes {
+            if let Some(reason) = stop_check() {
+                return finish_survey(
+                    events,
+                    SurveyPassResult {
+                        axis: opts.axis,
+                        total_px: 0,
+                        measured_span_px: 0,
+                        has_measurement: false,
+                        partial: false,
+                        strokes: total_strokes,
+                        duration_ms: clock.now_ms().saturating_sub(pass_start_ms),
+                        reason,
+                        reference_frame: None,
+                        scale_check,
+                    },
+                );
+            }
+
+            if let Err(e) = pointer.drag(&seek_drag) {
+                return finish_survey(
+                    events,
+                    SurveyPassResult {
+                        axis: opts.axis,
+                        total_px: 0,
+                        measured_span_px: 0,
+                        has_measurement: false,
+                        partial: false,
+                        strokes: total_strokes,
+                        duration_ms: clock.now_ms().saturating_sub(pass_start_ms),
+                        reason: classify_error(&e, stop_check),
+                        reference_frame: None,
+                        scale_check,
+                    },
+                );
+            }
+
+            let settled = match wait_for_settled_frame(
+                frames,
+                opts.crop,
+                clock,
+                events,
+                stop_check,
+                opts,
+                &mut last_preview_ms,
+            ) {
+                Ok(f) => f,
+                Err(reason) => {
+                    return finish_survey(
+                        events,
+                        SurveyPassResult {
+                            axis: opts.axis,
+                            total_px: 0,
+                            measured_span_px: 0,
+                            has_measurement: false,
+                            partial: false,
+                            strokes: total_strokes,
+                            duration_ms: clock.now_ms().saturating_sub(pass_start_ms),
+                            reason,
+                            reference_frame: None,
+                            scale_check,
+                        },
+                    );
+                }
+            };
+
+            seek_strokes += 1;
+            total_strokes += 1;
+            let step = seek_tracker.feed(settled.clone())?;
+            if !step.confident {
+                return finish_survey(
+                    events,
+                    SurveyPassResult {
+                        axis: opts.axis,
+                        total_px: 0,
+                        measured_span_px: 0,
+                        has_measurement: false,
+                        partial: false,
+                        strokes: total_strokes,
+                        duration_ms: clock.now_ms().saturating_sub(pass_start_ms),
+                        reason: SurveyStopReason::EdgeReachedOrUnsure,
+                        reference_frame: None,
+                        scale_check,
+                    },
+                );
+            }
+            let seek_moved = match opts.axis {
+                SurveyAxis::Width => -step.step.dx,
+                SurveyAxis::Height => -step.step.dy,
+            };
+            events.emit(CoreEvent::SurveyProgress {
+                axis: opts.axis,
+                phase: SurveyPhase::SeekingEdge,
+                strokes: total_strokes,
+                last_step_px: seek_moved,
+                total_px: 0,
+                confident: true,
+            });
+            start_frame = settled;
+            if seek_moved <= opts.edge_tolerance_px as i32 {
+                break;
+            }
+        }
+
+        // Re-check scale at the start edge if initial check was inconclusive.
+        if let Some(ref_frame) = reference_for_scale
+            && scale_check.is_some_and(|s| s.status == ScaleStatus::Inconclusive)
+        {
+            let sc = check_scale(ref_frame, &start_frame)?;
+            scale_check = Some(sc);
+            if sc.status == ScaleStatus::ZoomChanged {
+                return finish_survey(
+                    events,
+                    SurveyPassResult {
+                        axis: opts.axis,
+                        total_px: 0,
+                        measured_span_px: 0,
+                        has_measurement: false,
+                        partial: false,
+                        strokes: total_strokes,
+                        duration_ms: clock.now_ms().saturating_sub(pass_start_ms),
+                        reason: SurveyStopReason::ZoomChanged,
+                        reference_frame: None,
+                        scale_check,
+                    },
+                );
+            }
+        }
+    }
+
+    // Phase 2: Measure across the map (left -> right for Width, top -> bottom for Height).
+    let reference_out = Some(start_frame.clone());
+    let crop_span = match opts.axis {
+        SurveyAxis::Width => opts.crop.size.width,
+        SurveyAxis::Height => opts.crop.size.height,
+    };
+    let measure_drag = build_axis_drag(opts, safe, true);
+    let mut tracker = Tracker::new(TrackerOptions::for_frame_size(opts.crop.size))?;
+    tracker.feed(start_frame)?;
+
+    let mut accumulated_span: i64 = 0;
+    let mut measure_strokes: u32 = 0;
+    let mut partial = false;
+    let mut stop_reason = SurveyStopReason::EdgeReached;
+
+    events.emit(CoreEvent::SurveyProgress {
+        axis: opts.axis,
+        phase: SurveyPhase::Measuring,
+        strokes: total_strokes,
+        last_step_px: 0,
+        total_px: crop_span,
+        confident: true,
+    });
+
+    while measure_strokes < opts.max_strokes {
+        if let Some(reason) = stop_check() {
+            partial = true;
+            stop_reason = reason;
+            break;
+        }
+
+        if let Err(e) = pointer.drag(&measure_drag) {
+            partial = true;
+            stop_reason = classify_error(&e, stop_check);
+            break;
+        }
+
+        let settled = match wait_for_settled_frame(
+            frames,
+            opts.crop,
+            clock,
+            events,
+            stop_check,
+            opts,
+            &mut last_preview_ms,
+        ) {
+            Ok(f) => f,
+            Err(reason) => {
+                partial = true;
+                stop_reason = reason;
+                break;
+            }
+        };
+
+        measure_strokes += 1;
+        total_strokes += 1;
+        let step = tracker.feed(settled)?;
+        if !step.confident {
+            // P1B-REV-2: never add an unconfident/guessed step to the width/height total.
+            partial = true;
+            stop_reason = SurveyStopReason::EdgeReachedOrUnsure;
+            let cur_total = (accumulated_span.max(0) as u32).saturating_add(crop_span);
+            events.emit(CoreEvent::SurveyProgress {
+                axis: opts.axis,
+                phase: SurveyPhase::Measuring,
+                strokes: total_strokes,
+                last_step_px: 0,
+                total_px: cur_total,
+                confident: false,
+            });
+            break;
+        }
+
+        let delta = match opts.axis {
+            SurveyAxis::Width => step.step.dx,
+            SurveyAxis::Height => step.step.dy,
+        };
+        if delta <= opts.edge_tolerance_px as i32 {
+            partial = false;
+            stop_reason = SurveyStopReason::EdgeReached;
+            break;
+        }
+
+        accumulated_span += delta as i64;
+        let cur_total = (accumulated_span.max(0) as u32).saturating_add(crop_span);
+        events.emit(CoreEvent::SurveyProgress {
+            axis: opts.axis,
+            phase: SurveyPhase::Measuring,
+            strokes: total_strokes,
+            last_step_px: delta,
+            total_px: cur_total,
+            confident: true,
+        });
+    }
+
+    if measure_strokes >= opts.max_strokes && stop_reason == SurveyStopReason::EdgeReached {
+        partial = true;
+        stop_reason = SurveyStopReason::EdgeReachedOrUnsure;
+    }
+
+    let measured_span_px = accumulated_span.max(0) as u32;
+    let total_px = measured_span_px.saturating_add(crop_span);
+    finish_survey(
+        events,
+        SurveyPassResult {
+            axis: opts.axis,
+            total_px,
+            measured_span_px,
+            has_measurement: true,
+            partial,
+            strokes: total_strokes,
+            duration_ms: clock.now_ms().saturating_sub(pass_start_ms),
+            reason: stop_reason,
+            reference_frame: reference_out,
+            scale_check,
+        },
+    )
+}

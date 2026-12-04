@@ -6,22 +6,30 @@
 //! (`apps/desktop/src-tauri/windows-app-manifest.xml`), so capture pixels and
 //! input coordinates match on scaled displays.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use mapstitch_core::{Clock, Drag, Error, Frame, FrameSource, Pointer, Rect, Result, WindowInfo};
+use mapstitch_core::{Clock, Drag, Frame, FrameSource, Pointer, Rect, Result, WindowInfo};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
 mod capture;
 mod disk_store;
+mod input;
 mod manifest_json;
 mod recording;
+mod safety;
 mod shell;
 mod viewer;
 mod window_list;
 
 pub use disk_store::DiskTileStore;
+pub use input::DragSafetyHook;
 pub use manifest_json::{CaptureManifest, decode_manifest_json, encode_manifest_json};
 pub use recording::{load_recording_frames, resolve_recording_folder};
+pub use safety::{
+    HotkeyListener, MAX_CURSOR_DEVIATION_PX, SafetyStopReason, WinSafetyMonitor, cursor_deviated,
+    evaluate_safety, focus_window_once, is_foreground_valid,
+};
 pub use shell::{open_in_browser, validate_capture_id};
 pub use viewer::{ViewerConfig, ViewerLayer, install_viewer};
 
@@ -53,13 +61,29 @@ pub fn window_title(window_id: &str) -> Result<String> {
     Ok(unsafe { window_list::read_window_title(hwnd) })
 }
 
-/// Captures frames of one game window (HWND kept as text).
-#[derive(Debug, Clone)]
+/// Captures frames of one game window (HWND kept as text), reusing one WGC session across grabs.
 pub struct WinFrameSource {
     pub window_id: String,
+    wgc: Option<capture::WgcSession>,
+}
+
+impl std::fmt::Debug for WinFrameSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WinFrameSource")
+            .field("window_id", &self.window_id)
+            .field("session_open", &self.wgc.is_some())
+            .finish()
+    }
 }
 
 impl WinFrameSource {
+    pub fn new(window_id: impl Into<String>) -> Self {
+        Self {
+            window_id: window_id.into(),
+            wgc: None,
+        }
+    }
+
     /// Queries the window's current client area size in physical pixels.
     pub fn client_size(&self) -> Result<mapstitch_core::Size> {
         capture::query_client_size(&self.window_id)
@@ -68,19 +92,54 @@ impl WinFrameSource {
 
 impl FrameSource for WinFrameSource {
     fn grab(&mut self, region: Rect) -> Result<Frame> {
-        capture::grab_window_region(&self.window_id, region)
+        capture::grab_window_region_with_session(&self.window_id, region, &mut self.wgc)
     }
 }
 
-/// Drags the map with synthetic mouse input.
-#[derive(Debug, Clone)]
+/// Drags the map with synthetic mouse input (`SendInput`), clamped inside `crop` minus margin.
+#[derive(Clone)]
 pub struct WinPointer {
     pub window_id: String,
+    pub crop: Option<Rect>,
+    pub safety: Option<Arc<dyn DragSafetyHook>>,
+}
+
+impl std::fmt::Debug for WinPointer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WinPointer")
+            .field("window_id", &self.window_id)
+            .field("crop", &self.crop)
+            .field("has_safety", &self.safety.is_some())
+            .finish()
+    }
+}
+
+impl WinPointer {
+    pub fn new(window_id: impl Into<String>) -> Self {
+        Self {
+            window_id: window_id.into(),
+            crop: None,
+            safety: None,
+        }
+    }
+
+    pub fn with_crop(window_id: impl Into<String>, crop: Rect) -> Self {
+        Self {
+            window_id: window_id.into(),
+            crop: Some(crop),
+            safety: None,
+        }
+    }
+
+    pub fn with_safety(mut self, safety: Arc<dyn DragSafetyHook>) -> Self {
+        self.safety = Some(safety);
+        self
+    }
 }
 
 impl Pointer for WinPointer {
-    fn drag(&mut self, _drag: &Drag) -> Result<()> {
-        Err(Error::NotImplemented("mouse drag"))
+    fn drag(&mut self, drag: &Drag) -> Result<()> {
+        input::perform_drag(&self.window_id, self.crop, self.safety.as_ref(), drag)
     }
 }
 
@@ -127,10 +186,8 @@ mod tests {
     }
 
     #[test]
-    fn stubs_report_not_implemented() {
-        let mut pointer = WinPointer {
-            window_id: "0".into(),
-        };
+    fn rejects_invalid_window_id_without_sending_input() {
+        let mut pointer = WinPointer::new("0");
         assert!(matches!(
             pointer.drag(&Drag {
                 from: mapstitch_core::Point::new(0, 0),
@@ -138,7 +195,7 @@ mod tests {
                 move_ms: 100,
                 hold_ms: 50,
             }),
-            Err(Error::NotImplemented(_))
+            Err(mapstitch_core::Error::Invalid(_))
         ));
     }
 }

@@ -6,8 +6,14 @@ import {
   isCommandError,
   onRecordingFinished,
   onRecordingProgress,
+  onSurveyFinished,
+  onSurveyPreview,
+  onSurveyProgress,
   type RecordingFinished,
   type RecordingProgress,
+  type SurveyFinished,
+  type SurveyPreview,
+  type SurveyProgress,
 } from "./ipc";
 import { translate } from "./strings";
 
@@ -234,6 +240,70 @@ describe("ipc on the mock platform", () => {
       (e: unknown) => e,
     );
     expect(isCommandError(badFolder) && badFolder.code).toBe("invalid");
+  });
+
+  it("streams mock survey preview, progress, finished events and updates getSurvey", async () => {
+    const windows = await ipc.listWindows();
+    vi.useFakeTimers();
+
+    const previews: SurveyPreview[] = [];
+    const progress: SurveyProgress[] = [];
+    const finished: SurveyFinished[] = [];
+    const offPrev = onSurveyPreview((p) => previews.push(p));
+    const offProg = onSurveyProgress((p) => progress.push(p));
+    const offDone = onSurveyFinished((d) => finished.push(d));
+
+    const calP = ipc.saveCalibration({
+      windowId: windows[0].id,
+      level: "L1",
+      crop: { origin: { x: 20, y: 40 }, size: { width: 820, height: 840 } },
+    });
+    await vi.advanceTimersByTimeAsync(350);
+    await calP;
+
+    const prevStart = ipc.startSurveyPreview(windows[0].id, "L1");
+    await vi.advanceTimersByTimeAsync(350);
+    await prevStart;
+    await vi.advanceTimersByTimeAsync(450);
+    expect(previews.length).toBeGreaterThanOrEqual(2);
+    expect(previews[0].dataUrl).toMatch(/^data:image\//);
+
+    const startW = ipc.startSurvey(windows[0].id, "L1", "width");
+    await vi.advanceTimersByTimeAsync(350);
+    await startW;
+    await vi.advanceTimersByTimeAsync(2500);
+
+    expect(progress.length).toBeGreaterThan(0);
+    expect(finished).toHaveLength(1);
+    expect(finished[0].axis).toBe("width");
+    expect(finished[0].reason).toBe("edgeReached");
+
+    const startH = ipc.startSurvey(windows[0].id, "L1", "height");
+    await vi.advanceTimersByTimeAsync(350);
+    await startH;
+    await vi.advanceTimersByTimeAsync(2500);
+
+    expect(finished).toHaveLength(2);
+    expect(finished[1].axis).toBe("height");
+
+    const statusP = ipc.getSurvey(
+      windows[0].title,
+      "L1",
+      windows[0].clientSize,
+      { origin: { x: 20, y: 40 }, size: { width: 820, height: 840 } },
+    );
+    await vi.advanceTimersByTimeAsync(350);
+    const status = await statusP;
+    expect(status?.valid).toBe(true);
+    expect(status?.grid?.keyframes).toBeGreaterThan(0);
+
+    const stopPrev = ipc.stopSurveyPreview();
+    await vi.advanceTimersByTimeAsync(350);
+    await stopPrev;
+
+    offPrev();
+    offProg();
+    offDone();
   });
 });
 

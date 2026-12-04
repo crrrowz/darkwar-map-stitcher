@@ -8,6 +8,7 @@ mod paths;
 fn main() {
     tauri::Builder::default()
         .manage(commands::RecorderState::default())
+        .manage(commands::SurveyState::default())
         .invoke_handler(tauri::generate_handler![
             commands::list_windows,
             commands::find_game,
@@ -21,6 +22,11 @@ fn main() {
             commands::load_perspective,
             commands::start_recording,
             commands::stop_recording,
+            commands::get_survey,
+            commands::start_survey_preview,
+            commands::stop_survey_preview,
+            commands::start_survey,
+            commands::stop_survey,
             commands::start_capture,
             commands::stop_capture,
             commands::stitch,
