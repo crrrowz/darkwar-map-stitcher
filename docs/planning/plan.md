@@ -88,17 +88,19 @@ export stays optional.
 
 ## 3. User flow
 
-1. Owner starts the game, opens the world map, sets the zoom for L1 or L2.
-2. Opens Map Stitcher → picks the game window from a list.
-3. **Calibrate** (first time per resolution/zoom): drags a box over the clean map
-   area (excludes the game's top bar, buttons, chat). Saved.
-4. **Start**: the app focuses the game, drags the map in a snake path, waits until
-   the view is still, captures, repeats. Live progress: rows, tiles, coverage
-   preview. **Esc / hotkey = emergency stop** (the mouse is being driven).
-5. When the last row is done (or Stop), the app stitches and writes
-   `output/<date>_<level>/` with raw tiles, `manifest.json`, the tile pyramid and
-   `index.html`. Button: "Open in Chrome".
-
+1. Owner starts the game, opens the world map, sets the zoom for L1 or L2 (fixed steps, D20).
+2. Opens Map Stitcher: the game card shows online / offline by itself (DarkWar.exe).
+3. **Calibrate** (once per window size and level): draws the box over the clean map area
+   (no HUD). Saved.
+4. **Survey** (once per window size and level, D19): "Measure width" and "Measure height". The app
+   drags the map with the mouse while streaming the crop live, tracks the offset frame to frame,
+   and ends at the edge or on Stop. Result: the map size in px and a plan (columns x rows,
+   keyframes, minutes, MB).
+5. **Run**: the app checks the zoom, goes to the start corner, moves column by column, keeps one
+   keyframe per spot, and shows the live preview and a coverage mini-map. **F9 / Stop / focus
+   loss / mouse moved = stop** (the mouse is being driven).
+6. When the plan is done (or Stop), the app stitches and writes output/<date>_<level>/ with the
+   keyframes, manifest.json, the tile pyramid and index.html. Button: "Open in Chrome".
 ## 4. Architecture (one core, many shells)
 
 ```
@@ -155,10 +157,11 @@ with mocks for design work (rule 11).
 | # | Phase | Done when |
 |---|---|---|
 | 0 | Scaffold: Cargo workspace, Tauri 2 + React app, ports, guard tests, CI checks | app window opens with the window-picker screen on mock data; checks green |
-| 1 | Analyse owner's recording (ffmpeg frames) → fixtures; core offset matcher | matcher on synthetic frames done; real fixtures from the owner's recordings pending (target: offsets between fixture frames measured within ±2 px) |
-| 2 | Windows capture + window picker + calibration | real window list, single-frame WGC/PrintWindow capture, game status card (online/offline auto-polling, process setting), calibration crop box + persistence, preview data URL, and still-frame check implemented (unit/UI tests passing); owner manual verification with live DarkWar pending |
-| 3 | Auto drag + snake planner + edge detection | app covers a whole L1 map unattended and stops at the edges |
-| 4 | Stitch solver + pyramid + viewer | solver + streaming DZI pyramid + offline OpenSeadragon viewer done on synthetic 6000×4000 map (0 px solve error, 14 levels, 521 tiles; Chrome `file://` visual check and real P3A tiles pending) |
+| 1 | In-app frame recorder + offset matcher on real frames | matcher on synthetic frames done; recorder, level choice, BMP decoder, 25 % minimum overlap merged (P1B stage A, 2026-12-04); stage B pending: owner records 3 sets, then offsets between real frames measured within ±2 px |
+| 2 | Windows capture + window picker + calibration | real window list, single-frame WGC/PrintWindow capture, game status card (online/offline auto-polling, process setting), calibration crop box + persistence, preview data URL, and still-frame check implemented (unit/UI tests passing); owner checked on the live game 2026-12-04 (online card, L1 / L2 crops, cropped still test frame 611 x 862); offline -> online re-detection not reported yet |
+| 3a | Live stream + mouse drag + stop safety + survey (P3A, D19) | the app measures the L1 map width and height by itself, twice within 1 % |
+| 3b | Full run from the survey: column path, keyframes, coverage map, stitch (P3B) | one Run gives a complete stitched L1 map in Chrome, no seam > 2 px |
+| 4 | Stitch solver + pyramid + viewer | solver + streaming DZI pyramid + offline OpenSeadragon viewer done on synthetic 6000×4000 map (0 px solve error, 14 levels, 521 tiles; viewer uses the canvas drawer for `file://`; real P3B keyframes pending) |
 | 5 | L2 capture at scale + both levels as viewer layers | full L2 map viewable in Chrome |
 | 6 | Polish: resume after interruption, PNG export, Arabic UI | — |
 

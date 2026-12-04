@@ -36,7 +36,8 @@ changed only by a new entry that names the one it replaces.
   image-measured offsets, places tiles absolutely and gives the state size in
   game units. The app reads the `DarkWar` window's client size and derives crop
   and step sizes from it.
-- **D13 — 2026-12-04 — Tooling that comes with the D12 stack (proposed, phase 0).**
+- **D18 — 2026-12-04 — Tooling that comes with the D12 stack (proposed, phase 0; was numbered
+  D13 by mistake, renumbered 2026-12-04).**
   Besides the crates/packages D12 names, the scaffold uses their standard companions:
   `tauri-build` (Rust build script), `@tauri-apps/cli`, `@vitejs/plugin-react`,
   `typescript-eslint` + `@eslint/js`, `@types/react`, `@types/react-dom`, `@types/node`.
@@ -67,3 +68,15 @@ changed only by a new entry that names the one it replaces.
   (owner approved, resolves D9).** `BSD-3-Clause`, single local minified file
   (352,735 bytes, ~353 KB) copied into each stitched output folder so `index.html`
   works completely offline from `file://` in Chrome with zero CDN or network requests.
+- **D19 — 2026-12-04 — Capture works like a video, with a survey first (owner).** The app streams
+  the calibrated crop with a live preview and moves the map only with mouse strokes. A survey
+  measures the map at each level first: a width pass and a height pass; size = sum of the measured
+  frame-to-frame offsets + crop size (not frame size x count). The full run then follows a column
+  path planned from the survey and keeps one keyframe per spot (about every 65 % of the crop, from
+  a still moment), never several frames of one spot. The owner can stop at any time; the planned
+  end and D10 edge checks end it by themselves. Offsets always come from the images (D10). The
+  survey is tied to the window client size and zoom: a new crop keeps it, a new client size or
+  zoom invalidates it, with a warning. Cards P3A (survey) and P3B (full run).
+- **D20 — 2026-12-04 — Zoom levels are repeatable steps (owner).** The game zooms in fixed steps.
+  L1 = zoomed out as far as it goes; L2 = the farthest step that still shows the loot view (one
+  more step out leaves it). Every run still checks the scale against the survey's reference frame.
