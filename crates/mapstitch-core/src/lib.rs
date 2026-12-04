@@ -59,7 +59,10 @@ pub use recorder::{
     DEFAULT_RECORDING_INTERVAL_MS, DEFAULT_RECORDING_MAX_FRAMES, DEFAULT_STOP_POLL_MS,
     RecordOptions, RecordSummary, record_frames,
 };
-pub use run::{GUESSED_LINK_SCORE, RunOptions, RunPhase, RunResult, run_capture};
+pub use run::{
+    GUESSED_LINK_SCORE, MASKED_ALPHA, RUN_STROKE_FRACTION, RunOptions, RunPhase, RunResult,
+    run_capture,
+};
 pub use scale::{ScaleCheck, ScaleStatus, check_scale};
 pub use settings::{CaptureSettings, ZoomLevel};
 pub use solver::{LinkResidual, SolveResult, solve_positions};

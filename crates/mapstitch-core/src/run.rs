@@ -21,14 +21,18 @@ use crate::ports::{Clock, CoreEvent, Drag, EventSink, FrameSource, Pointer, Tile
 use crate::settings::ZoomLevel;
 use crate::still::StillOptions;
 use crate::survey::{
-    DEFAULT_PREVIEW_INTERVAL_MS, DEFAULT_SURVEY_HOLD_MS, DEFAULT_SURVEY_MOVE_MS,
-    DEFAULT_SURVEY_STROKE_FRACTION, SurveyAxis, SurveyPassOptions, SurveyStopReason,
-    build_axis_drag, classify_error, picture_unchanged, wait_for_settled_frame,
+    DEFAULT_PREVIEW_INTERVAL_MS, DEFAULT_SURVEY_HOLD_MS, DEFAULT_SURVEY_MOVE_MS, SurveyAxis,
+    SurveyPassOptions, SurveyStopReason, build_axis_drag, classify_error, picture_unchanged,
+    wait_for_settled_frame,
 };
 
 /// Score given to a link built from the stroke length when the images could not be matched.
 /// It keeps every keyframe connected for the solver but loses to any measured link.
 pub const GUESSED_LINK_SCORE: f32 = 0.02;
+/// Stroke length of a run as a share of the crop. Below one half, so every spot of the map is
+/// seen by at least two keyframes along a row (an overlay hiding it in one keyframe can be
+/// replaced from the other).
+pub const RUN_STROKE_FRACTION: f32 = 0.45;
 /// Side of the blocks used to find stationary game overlays (banners) between keyframes.
 const OVERLAY_BLOCK: u32 = 16;
 
@@ -69,7 +73,7 @@ impl RunOptions {
             crop,
             level,
             perspective: None,
-            stroke_fraction: DEFAULT_SURVEY_STROKE_FRACTION,
+            stroke_fraction: RUN_STROKE_FRACTION,
             move_ms: DEFAULT_SURVEY_MOVE_MS,
             hold_ms: DEFAULT_SURVEY_HOLD_MS,
             still_opts: StillOptions::default(),
@@ -106,6 +110,8 @@ pub struct RunResult {
     pub perspective_fitted: bool,
     /// Links that had to be guessed from the stroke length (not measured).
     pub guessed_links: u32,
+    /// Keyframes dropped because the stroke only nudged the map (at an edge).
+    pub duplicates: u32,
     pub duration_ms: u64,
 }
 
@@ -177,74 +183,126 @@ fn grey(px: &[u8]) -> i32 {
     (px[0] as i32 + 2 * px[1] as i32 + px[2] as i32) / 4
 }
 
-/// Marks blocks that stay identical at the same place in `frame` and `other` although the map
-/// moved between them (game banners, fixed icons). Returns one flag per block, row-major.
-fn stationary_blocks(frame: &Frame, other: &Frame) -> Vec<bool> {
+/// Mean grey difference of a block above which two aligned keyframes disagree there.
+const OVERLAY_DISAGREE: f64 = 20.0;
+/// The mask is skipped when it would cover more than this share of the blocks.
+const OVERLAY_MAX_FRACTION: f64 = 0.30;
+/// Alpha given to masked pixels: the composer uses them only where no opaque keyframe covers
+/// the spot, so a mask never leaves a hole in the map.
+pub const MASKED_ALPHA: u8 = 1;
+/// A measured in-row move below `1 / DUPLICATE_FRACTION` of the frame on both axes means the
+/// stroke only nudged the map at the edge; the newer keyframe replaces the older one.
+const DUPLICATE_FRACTION: i32 = 8;
+
+/// Per block of `frame` (row-major): `Some(true)` when it disagrees with `other` aligned by
+/// `rel` (pixel `p` of `frame` shows the ground of pixel `p + rel` of `other`), `Some(false)`
+/// when it agrees, `None` when `other` does not cover the block, a pixel is not opaque, or
+/// the matching spot of `other` lies in an `ignore` block (a known screen overlay: a witness
+/// that shows the overlay there cannot vote). `ignore` may be empty.
+fn block_disagreement(
+    frame: &Frame,
+    other: &Frame,
+    rel: Offset,
+    ignore: &[bool],
+) -> Vec<Option<bool>> {
     let size = frame.size();
+    let osize = other.size();
+    let b = OVERLAY_BLOCK as i32;
     let bw = size.width / OVERLAY_BLOCK;
     let bh = size.height / OVERLAY_BLOCK;
-    let mut out = vec![false; (bw * bh) as usize];
-    if other.size() != size {
-        return out;
-    }
+    let mut out = vec![None; (bw * bh) as usize];
+    let bpp = Frame::BYTES_PER_PIXEL;
     for by in 0..bh {
+        let y0 = by as i32 * b;
+        let oy0 = y0 + rel.dy;
+        if oy0 < 0 || oy0 + b > osize.height as i32 {
+            continue;
+        }
         for bx in 0..bw {
-            let (mut n, mut sum, mut sum2, mut diff) = (0i64, 0i64, 0i64, 0i64);
-            let mut transparent = false;
-            for y in by * OVERLAY_BLOCK..(by + 1) * OVERLAY_BLOCK {
-                let ra = frame.row(y).expect("y < height");
-                let rb = other.row(y).expect("y < height");
-                for x in bx * OVERLAY_BLOCK..(bx + 1) * OVERLAY_BLOCK {
-                    let i = x as usize * Frame::BYTES_PER_PIXEL;
-                    if ra[i + 3] == 0 || rb[i + 3] == 0 {
-                        transparent = true;
-                        break;
-                    }
-                    let ga = grey(&ra[i..i + 3]) as i64;
-                    let gb = grey(&rb[i..i + 3]) as i64;
-                    n += 1;
-                    sum += ga;
-                    sum2 += ga * ga;
-                    diff += (ga - gb).abs();
-                }
-                if transparent {
-                    break;
-                }
-            }
-            if transparent || n == 0 {
+            let x0 = bx as i32 * b;
+            let ox0 = x0 + rel.dx;
+            if ox0 < 0 || ox0 + b > osize.width as i32 {
                 continue;
             }
-            let mean = sum as f64 / n as f64;
-            let var = sum2 as f64 / n as f64 - mean * mean;
-            let mad = diff as f64 / n as f64;
-            // Textured (not flat water/grass) and unchanged at the same spot: an overlay.
-            out[(by * bw + bx) as usize] = var > 36.0 && mad < 3.0;
+            if !ignore.is_empty() {
+                let obw = (osize.width / OVERLAY_BLOCK) as i32;
+                let obh = (osize.height / OVERLAY_BLOCK) as i32;
+                let hit = (oy0 / b..=((oy0 + b - 1) / b).min(obh - 1)).any(|qy| {
+                    (ox0 / b..=((ox0 + b - 1) / b).min(obw - 1))
+                        .any(|qx| ignore.get((qy * obw + qx) as usize) == Some(&true))
+                });
+                if hit {
+                    continue;
+                }
+            }
+            let (mut n, mut diff) = (0i64, 0i64);
+            let mut known = true;
+            'block: for k in 0..b {
+                let ra = frame.row((y0 + k) as u32).expect("y < height");
+                let rb = other.row((oy0 + k) as u32).expect("y < height");
+                for j in 0..b {
+                    let ia = (x0 + j) as usize * bpp;
+                    let ib = (ox0 + j) as usize * bpp;
+                    if ra[ia + 3] != 255 || rb[ib + 3] != 255 {
+                        known = false;
+                        break 'block;
+                    }
+                    diff += (grey(&ra[ia..ia + 3]) - grey(&rb[ib..ib + 3])).abs() as i64;
+                    n += 1;
+                }
+            }
+            if known && n > 0 {
+                out[(by * bw + bx) as usize] = Some(diff as f64 / n as f64 > OVERLAY_DISAGREE);
+            }
         }
     }
     out
 }
 
-/// Makes the stationary-overlay blocks (grown by one block) of `frame` transparent so the
-/// composer takes those pixels from a neighbour keyframe. Skips the mask when it would cover
-/// more than a third of the frame (then the "map" itself did not move enough to judge).
-fn mask_overlays(frame: &Frame, neighbours: &[&Frame]) -> Result<Frame> {
-    let size = frame.size();
-    let bw = size.width / OVERLAY_BLOCK;
-    let bh = size.height / OVERLAY_BLOCK;
-    if bw == 0 || bh == 0 || neighbours.is_empty() {
-        return Ok(frame.clone());
-    }
-    let mut flags = vec![false; (bw * bh) as usize];
-    for other in neighbours {
-        for (f, s) in flags.iter_mut().zip(stationary_blocks(frame, other)) {
-            *f |= s;
+/// A keyframe whose overlay mask can still grow: rows below add their votes before it is
+/// written for the last time.
+struct Pending {
+    id: TileId,
+    /// Rectified keyframe without any mask.
+    frame: Frame,
+    /// Per block: neighbours that saw the same ground, and how many of them disagreed.
+    known: Vec<u8>,
+    disagree: Vec<u8>,
+}
+
+impl Pending {
+    fn new(id: TileId, frame: Frame) -> Self {
+        let size = frame.size();
+        let blocks = ((size.width / OVERLAY_BLOCK) * (size.height / OVERLAY_BLOCK)) as usize;
+        Self {
+            id,
+            frame,
+            known: vec![0; blocks],
+            disagree: vec![0; blocks],
         }
     }
-    let count = flags.iter().filter(|f| **f).count();
-    if count == 0 || count * 3 > flags.len() {
-        return Ok(frame.clone());
+
+    /// Adds the votes of `other`, aligned so pixel `p` of this keyframe is `p + rel` there.
+    fn vote(&mut self, other: &Frame, rel: Offset, ignore: &[bool]) {
+        for (i, d) in block_disagreement(&self.frame, other, rel, ignore)
+            .into_iter()
+            .enumerate()
+        {
+            if let Some(d) = d {
+                self.known[i] = self.known[i].saturating_add(1);
+                self.disagree[i] = self.disagree[i].saturating_add(d as u8);
+            }
+        }
     }
-    let mut grown = flags.clone();
+
+    fn masked(&self, screen: &[bool]) -> Result<Frame> {
+        mask_overlays(&self.frame, &self.known, &self.disagree, screen)
+    }
+}
+
+/// Every block whose 8-neighbourhood holds a set block.
+fn grow_blocks(flags: &[bool], bw: u32, bh: u32) -> Vec<bool> {
+    let mut grown = flags.to_vec();
     for by in 0..bh as i32 {
         for bx in 0..bw as i32 {
             if !flags[(by as u32 * bw + bx as u32) as usize] {
@@ -260,6 +318,68 @@ fn mask_overlays(frame: &Frame, neighbours: &[&Frame]) -> Result<Frame> {
             }
         }
     }
+    grown
+}
+
+/// Overlays fixed on the screen (banners, buttons) show at the same screen block in most
+/// keyframes; moving things (units, smoke) do not. Counts, per screen block, how often a
+/// keyframe's block disagreed with all its row neighbours.
+#[derive(Default)]
+struct ScreenOverlay {
+    flagged: Vec<u32>,
+    known: Vec<u32>,
+}
+
+impl ScreenOverlay {
+    fn add(&mut self, known: &[u8], disagree: &[u8]) {
+        if self.known.len() != known.len() {
+            self.flagged = vec![0; known.len()];
+            self.known = vec![0; known.len()];
+        }
+        for i in 0..known.len() {
+            if known[i] > 0 {
+                self.known[i] += 1;
+                self.flagged[i] += (disagree[i] == known[i]) as u32;
+            }
+        }
+    }
+
+    /// Screen blocks flagged in more than half of at least three keyframes, grown by one.
+    fn mask(&self, size: Size) -> Vec<bool> {
+        let (bw, bh) = (size.width / OVERLAY_BLOCK, size.height / OVERLAY_BLOCK);
+        if self.known.len() != (bw * bh) as usize {
+            return Vec::new();
+        }
+        let core: Vec<bool> = (0..self.known.len())
+            .map(|i| self.known[i] >= 3 && self.flagged[i] * 2 > self.known[i])
+            .collect();
+        grow_blocks(&core, bw, bh)
+    }
+}
+
+/// Masks game overlays (banners, fixed icons) in `frame`: a block is an overlay when every
+/// neighbour that sees the same ground (after aligning by its measured offset) disagrees with
+/// it. Map texture (stripes, borders) agrees after alignment, so it is never masked. Masked
+/// blocks, grown by one block, get [`MASKED_ALPHA`] and keep their colour as a last resort.
+fn mask_overlays(frame: &Frame, known: &[u8], disagree: &[u8], screen: &[bool]) -> Result<Frame> {
+    let size = frame.size();
+    let bw = size.width / OVERLAY_BLOCK;
+    let bh = size.height / OVERLAY_BLOCK;
+    let blocks = (bw * bh) as usize;
+    if blocks == 0 {
+        return Ok(frame.clone());
+    }
+    let flags: Vec<bool> = (0..blocks)
+        .map(|i| known[i] > 0 && disagree[i] == known[i])
+        .collect();
+    let mut grown = grow_blocks(&flags, bw, bh);
+    for (g, s) in grown.iter_mut().zip(screen) {
+        *g |= *s;
+    }
+    let count = grown.iter().filter(|f| **f).count();
+    if count == 0 || count as f64 > blocks as f64 * OVERLAY_MAX_FRACTION {
+        return Ok(frame.clone());
+    }
     let w = size.width as usize;
     let stride = w * Frame::BYTES_PER_PIXEL;
     let mut px = Vec::with_capacity(stride * size.height as usize);
@@ -273,7 +393,10 @@ fn mask_overlays(frame: &Frame, neighbours: &[&Frame]) -> Result<Frame> {
             }
             for y in by * OVERLAY_BLOCK..(by + 1) * OVERLAY_BLOCK {
                 for x in bx * OVERLAY_BLOCK..(bx + 1) * OVERLAY_BLOCK {
-                    px[y as usize * stride + x as usize * Frame::BYTES_PER_PIXEL + 3] = 0;
+                    let a = y as usize * stride + x as usize * Frame::BYTES_PER_PIXEL + 3;
+                    if px[a] == 255 {
+                        px[a] = MASKED_ALPHA;
+                    }
                 }
             }
         }
@@ -289,6 +412,11 @@ struct Saved {
     prev_row: Vec<(TileId, Offset)>,
     rows: u32,
     guessed: u32,
+    /// Keyframes dropped as near-duplicates (edge nudges).
+    duplicates: u32,
+    /// The last saved row, unmasked, waiting for the votes of the row below.
+    pending: Vec<Pending>,
+    screen: ScreenOverlay,
     perspective: Option<Perspective>,
     perspective_fitted: bool,
     frame_size: Option<Size>,
@@ -305,40 +433,47 @@ struct RowInput<'a> {
     events: &'a dyn EventSink,
 }
 
-fn link_or_guess(
-    a: (TileId, &Frame),
-    b: (TileId, &Frame),
+/// Search window for links: the expected offset +/- one whole frame, so a stroke that moved
+/// much less than expected (a partial stroke at the edge) is still found.
+fn link_search(size: Size) -> Size {
+    Size::new(size.width * 2, size.height * 2)
+}
+
+/// Measures the offset from `a` to `b`, falling back to `expected` (counted in `guessed`).
+/// Returns (offset, score).
+fn measure_or_guess(
+    a: &Frame,
+    b: &Frame,
     expected: Offset,
-    links: &mut Vec<Link>,
     guessed: &mut u32,
-) -> Result<Offset> {
-    let size = a.1.size();
-    let search = Size::new(size.width, size.height);
-    let m =
-        measure_offset_with_min_overlap(a.1, b.1, expected, search, DEFAULT_MIN_OVERLAP_FRACTION)?;
+) -> Result<(Offset, f32)> {
+    let m = measure_offset_with_min_overlap(
+        a,
+        b,
+        expected,
+        link_search(a.size()),
+        DEFAULT_MIN_OVERLAP_FRACTION,
+    )?;
     if m.confident {
-        links.push(Link {
-            a: a.0,
-            b: b.0,
-            offset: m.offset,
-            score: m.score,
-            confident: true,
-        });
-        Ok(m.offset)
+        Ok((m.offset, m.score))
     } else {
         *guessed += 1;
-        links.push(Link {
-            a: a.0,
-            b: b.0,
-            offset: expected,
-            score: GUESSED_LINK_SCORE,
-            confident: true,
-        });
-        Ok(expected)
+        Ok((expected, GUESSED_LINK_SCORE))
     }
 }
 
-/// Rectifies, masks, links and stores one finished row, then updates the manifest.
+fn push_link(links: &mut Vec<Link>, a: TileId, b: TileId, (offset, score): (Offset, f32)) {
+    links.push(Link {
+        a,
+        b,
+        offset,
+        score,
+        confident: true,
+    });
+}
+
+/// Rectifies, de-duplicates, links, masks and stores one finished row, then updates the
+/// manifest.
 fn save_row(saved: &mut Saved, input: RowInput<'_>) -> Result<()> {
     let RowInput {
         raw,
@@ -379,69 +514,155 @@ fn save_row(saved: &mut Saved, input: RowInput<'_>) -> Result<()> {
     saved.frame_size = Some(size);
     saved.manifest.crop_size = size;
 
-    let mut positions: Vec<Offset> = Vec::with_capacity(rect.len());
-    let mut this_row: Vec<(TileId, Offset)> = Vec::with_capacity(rect.len());
-    for (i, frame) in rect.iter().enumerate() {
-        let id = TileId { row, col: i as u32 };
-        let mut neighbours: Vec<&Frame> = Vec::new();
-        if i > 0 {
-            neighbours.push(&rect[i - 1]);
-        }
-        if i + 1 < rect.len() {
-            neighbours.push(&rect[i + 1]);
-        }
-        let masked = mask_overlays(frame, &neighbours)?;
-
-        // Position along the row, from the previous keyframe of this row.
-        let mut pos = if i == 0 {
-            match saved.prev_row.last() {
-                Some(&(_, last_pos)) => last_pos + down,
-                None => Offset::ZERO,
-            }
-        } else {
-            let prev_id = TileId {
-                row,
-                col: i as u32 - 1,
-            };
-            positions[i - 1]
-                + link_or_guess(
-                    (prev_id, &rect[i - 1]),
-                    (id, frame),
-                    step,
-                    &mut saved.links,
-                    &mut saved.guessed,
-                )?
+    // 1. Links along the row (measured from the images); near-duplicates are dropped.
+    let dup = (
+        size.width as i32 / DUPLICATE_FRACTION,
+        size.height as i32 / DUPLICATE_FRACTION,
+    );
+    let mut kept: Vec<Frame> = Vec::with_capacity(rect.len());
+    // Position of each kept keyframe relative to the first one.
+    let mut rel: Vec<Offset> = Vec::with_capacity(rect.len());
+    let mut row_links: Vec<(Offset, f32)> = Vec::new();
+    for frame in rect {
+        let Some(last) = kept.last() else {
+            kept.push(frame);
+            rel.push(Offset::ZERO);
+            continue;
         };
+        let m = measure_offset_with_min_overlap(
+            last,
+            &frame,
+            step,
+            link_search(size),
+            DEFAULT_MIN_OVERLAP_FRACTION,
+        )?;
+        if m.confident && m.offset.dx.abs() < dup.0 && m.offset.dy.abs() < dup.1 {
+            // Keep the newer picture (it reaches further, e.g. a partial stroke at the edge)
+            // in place of the older one, so no strip of map is lost.
+            saved.duplicates += 1;
+            let last = kept.len() - 1;
+            kept[last] = frame;
+            if let Some(link) = row_links.last_mut() {
+                rel[last] = rel[last] + m.offset;
+                link.0 = link.0 + m.offset;
+                link.1 = link.1.min(m.score);
+            }
+            continue;
+        }
+        let link = if m.confident {
+            (m.offset, m.score)
+        } else {
+            saved.guessed += 1;
+            (step, GUESSED_LINK_SCORE)
+        };
+        rel.push(rel[rel.len() - 1] + link.0);
+        row_links.push(link);
+        kept.push(frame);
+    }
+    let ids: Vec<TileId> = (0..kept.len() as u32)
+        .map(|col| TileId { row, col })
+        .collect();
+    for (i, link) in row_links.into_iter().enumerate() {
+        push_link(&mut saved.links, ids[i], ids[i + 1], link);
+    }
 
-        // Link to the nearest keyframe of the row above (measured from the images).
-        if let Some(&(up_id, up_pos)) = saved
+    // 2. Place the row under the previous one and link every keyframe to the nearest keyframe
+    //    of the row above.
+    let mut base = match saved.prev_row.last() {
+        Some(&(_, last_pos)) => last_pos + down,
+        None => Offset::ZERO,
+    };
+    // The row above, unmasked (same order as `saved.prev_row`).
+    let mut above = std::mem::take(&mut saved.pending);
+    // Per kept keyframe: (index into `above`, measured offset from that keyframe to this one).
+    let mut ups: Vec<Option<(usize, Offset)>> = vec![None; kept.len()];
+    for (i, frame) in kept.iter().enumerate() {
+        let pos = base + rel[i];
+        let Some((ui, &(up_id, up_pos))) = saved
             .prev_row
             .iter()
-            .min_by_key(|(_, p)| (p.dx - pos.dx).abs())
-        {
-            let up_frame = store.read_tile(up_id)?;
-            let expected = pos - up_pos;
-            let measured = link_or_guess(
-                (up_id, &up_frame),
-                (id, frame),
-                expected,
-                &mut saved.links,
-                &mut saved.guessed,
-            )?;
-            if i == 0 {
-                pos = up_pos + measured;
+            .enumerate()
+            .min_by_key(|(_, (_, p))| (p.dx - pos.dx).abs())
+        else {
+            continue;
+        };
+        let link = match above.get(ui) {
+            Some(p) => measure_or_guess(&p.frame, frame, pos - up_pos, &mut saved.guessed)?,
+            None => {
+                let up = store.read_tile(up_id)?;
+                measure_or_guess(&up, frame, pos - up_pos, &mut saved.guessed)?
             }
+        };
+        if i == 0 {
+            base = up_pos + link.0;
         }
+        ups[i] = Some((ui, link.0));
+        push_link(&mut saved.links, up_id, ids[i], link);
+    }
+    let positions: Vec<Offset> = rel.iter().map(|r| base + *r).collect();
 
-        store.write_tile(id, &masked)?;
+    // 3. Vote on overlays with the aligned neighbours (along the row and the row above).
+    //    First learn where fixed screen overlays sit (votes along the row), then vote again
+    //    without witnesses that show such an overlay at the matching spot.
+    for (i, frame) in kept.iter().enumerate() {
+        let mut p = Pending::new(ids[i], frame.clone());
+        if i > 0 {
+            p.vote(&kept[i - 1], rel[i] - rel[i - 1], &[]);
+        }
+        if i + 1 < kept.len() {
+            p.vote(&kept[i + 1], rel[i] - rel[i + 1], &[]);
+        }
+        saved.screen.add(&p.known, &p.disagree);
+    }
+    let screen = saved.screen.mask(size);
+    let mut row_pending: Vec<Pending> = Vec::with_capacity(kept.len());
+    for (i, frame) in kept.iter().enumerate() {
+        let mut p = Pending::new(ids[i], frame.clone());
+        if i > 0 {
+            p.vote(&kept[i - 1], rel[i] - rel[i - 1], &screen);
+        }
+        if i + 1 < kept.len() {
+            p.vote(&kept[i + 1], rel[i] - rel[i + 1], &screen);
+        }
+        if let Some((ui, off)) = ups[i]
+            && let Some(up) = above.get(ui)
+        {
+            p.vote(&up.frame, off, &screen);
+        }
+        row_pending.push(p);
+    }
+
+    // 4. The row above gets the votes of this row (it could not see below before) and is
+    //    written for the last time.
+    for (j, up) in above.iter_mut().enumerate() {
+        let up_pos = saved
+            .prev_row
+            .get(j)
+            .map(|&(_, p)| p)
+            .unwrap_or(Offset::ZERO);
+        for (i, frame) in kept.iter().enumerate() {
+            let rel_up = match ups[i] {
+                Some((ui, off)) if ui == j => -off,
+                _ => up_pos - positions[i],
+            };
+            up.vote(frame, rel_up, &screen);
+        }
+        store.write_tile(up.id, &up.masked(&screen)?)?;
+    }
+
+    // 5. Store this row with the votes so far (valid if the run stops here).
+    let mut this_row: Vec<(TileId, Offset)> = Vec::with_capacity(kept.len());
+    for (i, p) in row_pending.iter().enumerate() {
+        let id = p.id;
+        store.write_tile(id, &p.masked(&screen)?)?;
         saved.manifest.tiles.push(TileEntry {
             id,
             file: format!("tiles/r{:03}_c{:03}.bmp", id.row, id.col),
         });
-        positions.push(pos);
-        this_row.push((id, pos));
+        this_row.push((id, positions[i]));
     }
 
+    saved.pending = row_pending;
     saved.prev_row = this_row;
     saved.rows += 1;
     events.emit(CoreEvent::CaptureProgress {
@@ -505,6 +726,9 @@ pub fn run_capture(
         prev_row: Vec::new(),
         rows: 0,
         guessed: 0,
+        duplicates: 0,
+        pending: Vec::new(),
+        screen: ScreenOverlay::default(),
         perspective: opts.perspective,
         perspective_fitted: false,
         frame_size: None,
@@ -532,6 +756,7 @@ pub fn run_capture(
             perspective: saved.perspective,
             perspective_fitted: saved.perspective_fitted,
             guessed_links: saved.guessed,
+            duplicates: saved.duplicates,
             duration_ms: clock.now_ms().saturating_sub(start_ms),
             manifest: saved.manifest,
             links: saved.links,
