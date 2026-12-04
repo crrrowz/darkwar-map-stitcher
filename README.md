@@ -51,6 +51,20 @@ $env:MAPSTITCH_RECORDINGS = "<folder_a>;<folder_b>"
 cargo test -p mapstitch-core --release -- --ignored --nocapture
 ```
 
+## Measure the map
+
+Before running a full capture, open **Measure map** from the game card (or Calibration) to run a survey for the calibrated zoom level (`L1` or `L2`):
+
+1. The Survey screen streams a downscaled live preview (~5 fps) of the calibrated crop over one persistent WGC session.
+2. Click **Measure width** (and then **Measure height**) to seek the start edge, capture a reference frame, and drag across the map using `SendInput` clamped inside the crop margin while tracking frame-to-frame offsets.
+3. Any run stops immediately and releases the mouse button on **Stop**, global **F9**, game window focus loss, manual mouse movement (> 30 px), zoom change, or an edge / unconfident step.
+4. Results (`survey_<level>.json` + `survey_<level>_ref.bmp` in the app config directory) feed the 35 %-overlap grid estimate (`columns × rows`, keyframes, expected minutes, disk MB). Re-calibrating the crop on the same window client size reuses the survey; changing client size invalidates it with a confirmation warning.
+5. To benchmark 100 consecutive WGC grabs on the live `DarkWar.exe` window (read-only pixels, no mouse input):
+
+```powershell
+cargo test -p mapstitch-win --release --test wgc_stream_bench -- --ignored --nocapture
+```
+
 ## Run
 
 Needs Rust (stable), Node 20+ and pnpm (`npx pnpm@latest` works too).
