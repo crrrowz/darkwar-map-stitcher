@@ -13,9 +13,11 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 
 mod capture;
 mod disk_store;
+mod viewer;
 mod window_list;
 
 pub use disk_store::DiskTileStore;
+pub use viewer::{ViewerConfig, ViewerLayer, install_viewer};
 
 /// Formats the current local wall-clock time as `YYYYMMDD-HHMMSS`.
 pub fn local_timestamp_compact() -> String {
