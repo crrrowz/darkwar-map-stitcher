@@ -39,6 +39,16 @@ export interface CalibrationInput {
   crop: Rect;
 }
 
+export interface Calibration {
+  clientSize: Size;
+  level: ZoomLevel;
+  crop: Rect;
+}
+
+export interface AppSettings {
+  gameProcessName: string;
+}
+
 export interface CaptureSettings {
   crop: Rect;
   level: ZoomLevel;
@@ -57,10 +67,25 @@ export interface CaptureSummary {
   tiles: number;
 }
 
+export interface StitchSummary {
+  width: number;
+  height: number;
+  pyramidLevels: number;
+}
+
 export interface TestFrameResult {
   path: string;
   width: number;
   height: number;
+  waitedMs: number | null;
+}
+
+export interface PreviewResult {
+  dataUrl: string;
+  width: number;
+  height: number;
+  scale: number;
+  clientSize: Size;
 }
 
 /** Error every command rejects with. `code` is translated by the UI. */
@@ -79,14 +104,27 @@ export function isCommandError(e: unknown): e is CommandError {
 
 export const ipc = {
   listWindows: () => platform.invoke<WindowInfo[]>("list_windows"),
+  findGame: (processName: string) =>
+    platform.invoke<WindowInfo | null>("find_game", { processName }),
+  getSettings: () => platform.invoke<AppSettings>("get_settings"),
+  saveSettings: (settings: AppSettings) =>
+    platform.invoke<AppSettings>("save_settings", { settings }),
   saveTestFrame: (windowId: string) =>
     platform.invoke<TestFrameResult>("save_test_frame", { windowId }),
+  capturePreview: (windowId: string) =>
+    platform.invoke<PreviewResult>("capture_preview", { windowId }),
   saveCalibration: (input: CalibrationInput) =>
     platform.invoke<void>("save_calibration", { input }),
+  loadCalibration: (windowTitle: string, level: ZoomLevel) =>
+    platform.invoke<Calibration | null>("load_calibration", {
+      windowTitle,
+      level,
+    }),
   startCapture: (input: StartCaptureInput) =>
     platform.invoke<CaptureSummary>("start_capture", { input }),
   stopCapture: () => platform.invoke<void>("stop_capture"),
-  stitch: (captureId: string) => platform.invoke<void>("stitch", { captureId }),
+  stitch: (captureId: string) =>
+    platform.invoke<StitchSummary>("stitch", { captureId }),
   openOutput: (captureId: string) =>
     platform.invoke<void>("open_output", { captureId }),
 };

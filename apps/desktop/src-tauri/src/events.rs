@@ -4,7 +4,6 @@
 use mapstitch_core::{CoreEvent, EventSink};
 use tauri::{AppHandle, Emitter};
 
-#[expect(dead_code, reason = "wired into capture runs in phase 3")]
 pub struct TauriEventSink(pub AppHandle);
 
 impl EventSink for TauriEventSink {

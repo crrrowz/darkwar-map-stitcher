@@ -88,9 +88,15 @@ input:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-block: 0.75rem;
+  padding-block: 0.6rem;
   padding-inline: 1.25rem;
   border-block-end: 1px solid var(--border);
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
 }
 
 .brand {
@@ -101,17 +107,18 @@ input:focus-visible {
 .mock-banner {
   background: #3a2f17;
   color: var(--accent);
-  padding-block: 0.4rem;
+  padding-block: 0.35rem;
   padding-inline: 1.25rem;
   font-size: 0.85rem;
 }
 
 .content {
   flex: 1;
-  padding: 1.5rem;
+  padding: 1rem;
   display: flex;
   justify-content: center;
   align-items: flex-start;
+  min-inline-size: 0;
 }
 
 .card {
@@ -122,6 +129,11 @@ input:focus-visible {
   border-radius: var(--radius);
   display: flex;
   flex-direction: column;
+  min-inline-size: 0;
+}
+
+.card-wide {
+  max-inline-size: 1040px;
 }
 
 .card-head,
@@ -129,13 +141,19 @@ input:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
-  padding: 1.1rem 1.25rem;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+  padding: 0.85rem 1.25rem;
 }
 
 .card-head {
   align-items: flex-start;
   border-block-end: 1px solid var(--border);
+}
+
+.card-head > :first-child {
+  flex: 1;
+  min-inline-size: 220px;
 }
 
 .card-foot {
@@ -219,4 +237,167 @@ input:focus-visible {
 .error-note {
   color: var(--danger);
   font-size: 0.9rem;
+}
+
+.cal-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem 1rem;
+  padding-block: 0.6rem;
+  padding-inline: 1.25rem;
+  border-block-end: 1px solid var(--border);
+}
+
+.level-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding-block: 0.25rem;
+  padding-inline: 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+
+.pill input {
+  accent-color: var(--accent);
+  margin: 0;
+}
+
+.pill.active {
+  background: var(--surface-2);
+  border-color: var(--accent);
+}
+
+.crop-readout {
+  font-variant-numeric: tabular-nums;
+}
+
+.preview-area {
+  padding: 0.5rem 1.25rem;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-inline-size: 0;
+}
+
+.preview-stage {
+  position: relative;
+  display: inline-block;
+  max-inline-size: 100%;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  line-height: 0;
+}
+
+.preview-img {
+  display: block;
+  max-inline-size: 100%;
+  max-block-size: calc(100vh - 355px);
+  inline-size: auto;
+  block-size: auto;
+  user-select: none;
+}
+
+.preview-overlay {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.main-stack,
+.stack {
+  inline-size: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.85rem;
+  min-inline-size: 0;
+}
+
+.status-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.game-status-line {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 600;
+}
+
+.status-dot {
+  inline-size: 0.6rem;
+  block-size: 0.6rem;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.status-dot.online {
+  background: #4ade80;
+}
+
+.status-dot.offline {
+  background: var(--danger);
+}
+
+.link-btn {
+  background: transparent;
+  border: none;
+  color: var(--accent);
+  padding-inline: 0.25rem;
+  padding-block: 0.2rem;
+  font-size: 0.9rem;
+  text-decoration: underline;
+}
+
+.settings-card {
+  padding: 0.85rem 1.25rem;
+  gap: 0.5rem;
+}
+
+.settings-form {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+}
+
+.settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  flex: 1;
+  min-inline-size: 180px;
+}
+
+.settings-field input {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding-block: 0.35rem;
+  padding-inline: 0.6rem;
+}
+
+.settings-msg {
+  font-size: 0.85rem;
 }

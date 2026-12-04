@@ -1,7 +1,7 @@
 mod common;
 
 use common::{SynthWorld, WorldKind, add_moving_patches};
-use mapstitch_core::Size;
+use mapstitch_core::{Size, frame_difference};
 
 #[test]
 fn same_seed_produces_byte_identical_frames() {
@@ -87,4 +87,18 @@ fn near_flat_has_very_low_contrast() {
         max,
         max - min
     );
+}
+
+#[test]
+fn frame_difference_on_identical_and_2px_shifted_synth_frames() {
+    let world = SynthWorld::new(42, Size::new(512, 512), WorldKind::Plain);
+    let a = world.cut_view(100, 100, Size::new(320, 240), 16);
+    let b = world.cut_view(100, 100, Size::new(320, 240), 16);
+    let shifted = world.cut_view(102, 100, Size::new(320, 240), 16);
+
+    let same_diff = frame_difference(&a, &b).expect("identical diff");
+    let shifted_diff = frame_difference(&a, &shifted).expect("shifted diff");
+    println!("synth_identical_diff={same_diff:.6} synth_2px_shifted_diff={shifted_diff:.6}");
+    assert_eq!(same_diff, 0.0);
+    assert!(shifted_diff > 1.5, "expected > 1.5, got {shifted_diff}");
 }

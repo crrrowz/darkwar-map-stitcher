@@ -40,6 +40,7 @@ pub struct TileId {
 pub trait TileStore {
     fn write_tile(&mut self, id: TileId, frame: &Frame) -> Result<()>;
     fn read_tile(&self, id: TileId) -> Result<Frame>;
+    fn write_pyramid_tile(&mut self, level: u32, col: u32, row: u32, frame: &Frame) -> Result<()>;
     fn write_file(&mut self, relative_path: &str, bytes: &[u8]) -> Result<()>;
 }
 

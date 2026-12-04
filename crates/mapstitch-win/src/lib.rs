@@ -6,16 +6,22 @@
 //! (`apps/desktop/src-tauri/windows-app-manifest.xml`), so capture pixels and
 //! input coordinates match on scaled displays.
 
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use mapstitch_core::{
-    Clock, Drag, Error, Frame, FrameSource, Pointer, Rect, Result, TileId, TileStore, WindowInfo,
-};
+use mapstitch_core::{Clock, Drag, Error, Frame, FrameSource, Pointer, Rect, Result, WindowInfo};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
 mod capture;
+mod disk_store;
+mod manifest_json;
+mod shell;
+mod viewer;
 mod window_list;
+
+pub use disk_store::DiskTileStore;
+pub use manifest_json::{CaptureManifest, decode_manifest_json, encode_manifest_json};
+pub use shell::{open_in_browser, validate_capture_id};
+pub use viewer::{ViewerConfig, ViewerLayer, install_viewer};
 
 /// Formats the current local wall-clock time as `YYYYMMDD-HHMMSS`.
 pub fn local_timestamp_compact() -> String {
@@ -30,6 +36,19 @@ pub fn local_timestamp_compact() -> String {
 /// Lists top-level windows the user can pick as the game window.
 pub fn list_windows() -> Result<Vec<WindowInfo>> {
     window_list::enumerate_windows()
+}
+
+/// Finds the largest visible window belonging to `process_name` (case-insensitive exe name).
+pub fn find_game(process_name: &str) -> Result<Option<WindowInfo>> {
+    let windows = list_windows()?;
+    Ok(window_list::pick_game_window(&windows, process_name))
+}
+
+/// Returns the current title of a live non-minimized window.
+pub fn window_title(window_id: &str) -> Result<String> {
+    let hwnd = capture::validated_live_hwnd(window_id)?;
+    // SAFETY: `validated_live_hwnd` verified `hwnd` is a live window handle.
+    Ok(unsafe { window_list::read_window_title(hwnd) })
 }
 
 /// Captures frames of one game window (HWND kept as text).
@@ -60,26 +79,6 @@ pub struct WinPointer {
 impl Pointer for WinPointer {
     fn drag(&mut self, _drag: &Drag) -> Result<()> {
         Err(Error::NotImplemented("mouse drag"))
-    }
-}
-
-/// Writes one capture's tiles and pyramid under `root` (`output/<date>_<level>/`).
-#[derive(Debug, Clone)]
-pub struct DiskTileStore {
-    pub root: PathBuf,
-}
-
-impl TileStore for DiskTileStore {
-    fn write_tile(&mut self, _id: TileId, _frame: &Frame) -> Result<()> {
-        Err(Error::NotImplemented("tile store"))
-    }
-
-    fn read_tile(&self, _id: TileId) -> Result<Frame> {
-        Err(Error::NotImplemented("tile store"))
-    }
-
-    fn write_file(&mut self, _relative_path: &str, _bytes: &[u8]) -> Result<()> {
-        Err(Error::NotImplemented("tile store"))
     }
 }
 

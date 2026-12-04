@@ -4,9 +4,9 @@ import type { Platform } from "./types";
 export const MOCK_WINDOWS = [
   {
     id: "0x000A0B12",
-    title: "Dark War Survival",
-    processName: "DarkWarSurvival.exe",
-    clientSize: { width: 1920, height: 1080 },
+    title: "DarkWar",
+    processName: "DarkWar.exe",
+    clientSize: { width: 900, height: 979 },
   },
   {
     id: "0x00030F44",
@@ -28,19 +28,177 @@ export const MOCK_WINDOWS = [
   },
 ];
 
+function mockMapSvgDataUrl(
+  width: number,
+  height: number,
+  title: string,
+): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+  <defs>
+    <pattern id="grid" width="64" height="64" patternUnits="userSpaceOnUse">
+      <rect width="64" height="64" fill="#1e2b24"/>
+      <path d="M 64 0 L 0 0 0 64" fill="none" stroke="#2c3f34" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="${width}" height="${height}" fill="url(#grid)"/>
+  <rect x="140" y="220" width="260" height="220" fill="#233d4d" fill-opacity="0.45" stroke="#4ea8de" stroke-width="2" stroke-dasharray="8 4"/>
+  <circle cx="320" cy="460" r="18" fill="#c98a3c"/>
+  <circle cx="520" cy="540" r="22" fill="#8b5cf6"/>
+  <circle cx="420" cy="360" r="14" fill="#65a30d"/>
+  <rect x="0" y="0" width="${width}" height="48" fill="#0f1419" fill-opacity="0.88"/>
+  <text x="16" y="30" fill="#e8ecf1" font-size="18" font-family="sans-serif">${title} — #731</text>
+  <rect x="12" y="64" width="150" height="190" rx="8" fill="#121820" fill-opacity="0.82"/>
+  <text x="24" y="92" fill="#e0a23a" font-size="14" font-family="sans-serif">State 731</text>
+  <rect x="${width - 156}" y="60" width="144" height="144" rx="8" fill="#121820" fill-opacity="0.85" stroke="#475569"/>
+  <rect x="${width / 2 - 110}" y="${height - 46}" width="220" height="34" rx="6" fill="#121820" fill-opacity="0.88"/>
+  <text x="${width / 2 - 70}" y="${height - 24}" fill="#e8ecf1" font-size="15" font-family="sans-serif">#731 (512, 480)</text>
+  <rect x="${width - 120}" y="${height - 96}" width="104" height="80" rx="10" fill="#2b3340" fill-opacity="0.9"/>
+  <text x="${width - 98}" y="${height - 50}" fill="#e8ecf1" font-size="14" font-family="sans-serif">Shelter</text>
+</svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+let activeWindows = [...MOCK_WINDOWS];
+let mockGameProcessName = "DarkWar.exe";
+
+export function setMockWindows(windows: typeof MOCK_WINDOWS) {
+  activeWindows = [...windows];
+}
+
+export function resetMockState() {
+  activeWindows = [...MOCK_WINDOWS];
+  mockGameProcessName = "DarkWar.exe";
+}
+
+const mockCalibrations = new Map<
+  string,
+  {
+    clientSize: { width: number; height: number };
+    level: string;
+    crop: {
+      origin: { x: number; y: number };
+      size: { width: number; height: number };
+    };
+  }
+>();
+
+function calKey(title: string, level: string): string {
+  return `${title}::${level}`;
+}
+
 const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
-  list_windows: () => MOCK_WINDOWS,
+  list_windows: () => activeWindows,
+  find_game: (args) => {
+    const raw =
+      typeof args?.processName === "string" ? args.processName.trim() : "";
+    if (!raw) return null;
+    const base = raw.split(/[\\/]/).pop() ?? raw;
+    const target = base.toLowerCase();
+    const matches = activeWindows.filter(
+      (w) => w.processName.toLowerCase() === target,
+    );
+    if (matches.length === 0) return null;
+    return matches.reduce((best, cur) =>
+      cur.clientSize.width * cur.clientSize.height >
+      best.clientSize.width * best.clientSize.height
+        ? cur
+        : best,
+    );
+  },
+  get_settings: () => ({ gameProcessName: mockGameProcessName }),
+  save_settings: (args) => {
+    const s = args?.settings as { gameProcessName?: string } | undefined;
+    const trimmed = (s?.gameProcessName ?? "").trim();
+    if (!trimmed) {
+      throw { code: "invalid", message: "game process name must not be empty" };
+    }
+    mockGameProcessName = trimmed;
+    return { gameProcessName: mockGameProcessName };
+  },
   save_test_frame: (args) => {
     const id = typeof args?.windowId === "string" ? args.windowId : "";
-    const win = MOCK_WINDOWS.find((w) => w.id === id);
+    const win = activeWindows.find((w) => w.id === id);
     if (!win) {
       throw { code: "invalid", message: `mock: unknown window ${id}` };
     }
+    const cal =
+      mockCalibrations.get(calKey(win.title, "L2")) ??
+      mockCalibrations.get(calKey(win.title, "L1"));
+    const fits =
+      cal &&
+      cal.clientSize.width === win.clientSize.width &&
+      cal.clientSize.height === win.clientSize.height;
     return {
       path: "output/debug/mock-20261204-120000.bmp",
-      width: win.clientSize.width,
-      height: win.clientSize.height,
+      width: fits ? cal.crop.size.width : win.clientSize.width,
+      height: fits ? cal.crop.size.height : win.clientSize.height,
+      waitedMs: fits ? 100 : null,
     };
+  },
+  capture_preview: (args) => {
+    const id = typeof args?.windowId === "string" ? args.windowId : "";
+    const win = activeWindows.find((w) => w.id === id);
+    if (!win) {
+      throw { code: "invalid", message: `mock: unknown window ${id}` };
+    }
+    const scale = Math.max(1, Math.ceil(win.clientSize.width / 1280));
+    const width = Math.floor(win.clientSize.width / scale);
+    const height = Math.floor(win.clientSize.height / scale);
+    return {
+      dataUrl: mockMapSvgDataUrl(width, height, win.title),
+      width,
+      height,
+      scale,
+      clientSize: win.clientSize,
+    };
+  },
+  save_calibration: (args) => {
+    const input = args?.input as
+      | {
+          windowId?: string;
+          level?: string;
+          crop?: {
+            origin: { x: number; y: number };
+            size: { width: number; height: number };
+          };
+        }
+      | undefined;
+    const win = activeWindows.find((w) => w.id === input?.windowId);
+    if (!win || !input?.level || !input.crop) {
+      throw { code: "invalid", message: "mock: invalid calibration input" };
+    }
+    if (input.crop.size.width < 64 || input.crop.size.height < 64) {
+      throw { code: "invalid", message: "mock: crop smaller than 64x64" };
+    }
+    mockCalibrations.set(calKey(win.title, input.level), {
+      clientSize: win.clientSize,
+      level: input.level,
+      crop: input.crop,
+    });
+    return null;
+  },
+  load_calibration: (args) => {
+    const title = typeof args?.windowTitle === "string" ? args.windowTitle : "";
+    const level = typeof args?.level === "string" ? args.level : "";
+    return mockCalibrations.get(calKey(title, level)) ?? null;
+  },
+  stitch: (args) => {
+    const id = typeof args?.captureId === "string" ? args.captureId : "";
+    if (!id || id.includes("/") || id.includes("\\") || id.includes("..")) {
+      throw { code: "invalid", message: `mock: invalid captureId ${id}` };
+    }
+    return {
+      width: 6000,
+      height: 4000,
+      pyramidLevels: 14,
+    };
+  },
+  open_output: (args) => {
+    const id = typeof args?.captureId === "string" ? args.captureId : "";
+    if (!id || id.includes("/") || id.includes("\\") || id.includes("..")) {
+      throw { code: "invalid", message: `mock: invalid captureId ${id}` };
+    }
+    return undefined;
   },
 };
 

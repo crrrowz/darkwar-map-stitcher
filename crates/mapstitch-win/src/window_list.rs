@@ -38,6 +38,23 @@ pub(crate) fn should_keep_window(w: &WindowCandidate) -> bool {
         && !w.client_size.is_empty()
 }
 
+/// Picks the largest window whose executable file name matches `process_name` (case-insensitive).
+pub(crate) fn pick_game_window(windows: &[WindowInfo], process_name: &str) -> Option<WindowInfo> {
+    let trimmed = process_name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let target = Path::new(trimmed)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(trimmed);
+    windows
+        .iter()
+        .filter(|w| w.process_name.eq_ignore_ascii_case(target))
+        .max_by_key(|w| w.client_size.area())
+        .cloned()
+}
+
 pub(crate) fn format_hwnd(hwnd: HWND) -> String {
     format!("0x{:08X}", hwnd.0 as usize)
 }
@@ -143,7 +160,7 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     TRUE
 }
 
-unsafe fn read_window_title(hwnd: HWND) -> String {
+pub(crate) unsafe fn read_window_title(hwnd: HWND) -> String {
     // SAFETY: Caller guarantees `hwnd` is a valid top-level window handle.
     unsafe {
         let len = GetWindowTextLengthW(hwnd);
@@ -266,5 +283,34 @@ mod tests {
         assert_eq!(parse_hwnd("658194").expect("parse dec").0, hwnd.0);
         assert!(matches!(parse_hwnd("0"), Err(Error::Invalid(_))));
         assert!(matches!(parse_hwnd("not-a-hwnd"), Err(Error::Invalid(_))));
+    }
+
+    #[test]
+    fn pick_game_window_matches_case_insensitively_and_picks_largest() {
+        let windows = vec![
+            WindowInfo {
+                id: "0x1".into(),
+                title: "Chrome".into(),
+                process_name: "chrome.exe".into(),
+                client_size: Size::new(1920, 1080),
+            },
+            WindowInfo {
+                id: "0x2".into(),
+                title: "DarkWar Mini".into(),
+                process_name: "darkwar.exe".into(),
+                client_size: Size::new(300, 200),
+            },
+            WindowInfo {
+                id: "0x3".into(),
+                title: "DarkWar".into(),
+                process_name: "DarkWar.exe".into(),
+                client_size: Size::new(900, 979),
+            },
+        ];
+
+        let picked = pick_game_window(&windows, "DARKWAR.EXE").expect("should pick game");
+        assert_eq!(picked.id, "0x3");
+        assert_eq!(pick_game_window(&windows, "missing.exe"), None);
+        assert_eq!(pick_game_window(&windows, "   "), None);
     }
 }

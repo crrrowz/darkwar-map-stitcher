@@ -2,12 +2,18 @@
 //! Names and argument shapes are the contract in `apps/desktop/src/lib/ipc.ts`.
 
 use mapstitch_core::{
-    CaptureSettings, CaptureSummary, Capturer, Error, FrameSource, Rect, WindowInfo, ZoomLevel,
-    encode_bmp,
+    AppConfig, Calibration, CaptureSettings, CaptureSummary, Capturer, Error, FrameSource, Rect,
+    Size, StillOptions, StitchSummary, Stitcher, WindowInfo, ZoomLevel, encode_bmp, encode_preview,
+    wait_for_still,
 };
-use mapstitch_win::WinFrameSource;
+use mapstitch_win::{
+    DiskTileStore, SystemClock, ViewerConfig, ViewerLayer, WinFrameSource, decode_manifest_json,
+    install_viewer, open_in_browser, validate_capture_id,
+};
 use serde::{Deserialize, Serialize};
+use tauri::AppHandle;
 
+use crate::events::TauriEventSink;
 use crate::paths;
 
 /// Error DTO for the UI: a stable `code` it translates, plus an English message for logs.
@@ -33,17 +39,51 @@ pub fn list_windows() -> CmdResult<Vec<WindowInfo>> {
     Ok(mapstitch_win::list_windows()?)
 }
 
+#[tauri::command]
+pub fn find_game(process_name: String) -> CmdResult<Option<WindowInfo>> {
+    Ok(mapstitch_win::find_game(&process_name)?)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    game_process_name: String,
+}
+
+#[tauri::command]
+pub fn get_settings(app: AppHandle) -> CmdResult<AppSettings> {
+    let config = load_app_config(&app)?;
+    Ok(AppSettings {
+        game_process_name: config.game_process_name,
+    })
+}
+
+#[tauri::command]
+pub fn save_settings(app: AppHandle, settings: AppSettings) -> CmdResult<AppSettings> {
+    let trimmed = settings.game_process_name.trim().to_string();
+    if trimmed.is_empty() {
+        return Err(Error::Invalid("game process name must not be empty".into()).into());
+    }
+    let mut config = load_app_config(&app)?;
+    config.game_process_name = trimmed.clone();
+    save_app_config(&app, &config)?;
+    Ok(AppSettings {
+        game_process_name: trimmed,
+    })
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TestFrameResult {
     path: String,
     width: u32,
     height: u32,
+    waited_ms: Option<u64>,
 }
 
 #[tauri::command]
-pub async fn save_test_frame(window_id: String) -> CmdResult<TestFrameResult> {
-    tauri::async_runtime::spawn_blocking(move || save_test_frame_sync(window_id))
+pub async fn save_test_frame(app: AppHandle, window_id: String) -> CmdResult<TestFrameResult> {
+    tauri::async_runtime::spawn_blocking(move || save_test_frame_sync(&app, window_id))
         .await
         .map_err(|e| CommandError {
             code: "port",
@@ -51,11 +91,25 @@ pub async fn save_test_frame(window_id: String) -> CmdResult<TestFrameResult> {
         })?
 }
 
-fn save_test_frame_sync(window_id: String) -> CmdResult<TestFrameResult> {
-    let mut source = WinFrameSource { window_id };
+fn save_test_frame_sync(app: &AppHandle, window_id: String) -> CmdResult<TestFrameResult> {
+    let mut source = WinFrameSource {
+        window_id: window_id.clone(),
+    };
     let client_size = source.client_size()?;
-    let region = Rect::new(0, 0, client_size.width, client_size.height);
-    let frame = source.grab(region)?;
+    let window_title = mapstitch_win::window_title(&window_id)?;
+    let config = load_app_config(app)?;
+    let fitting = config
+        .find_fitting_calibration(&window_title, ZoomLevel::L2, client_size)
+        .or_else(|| config.find_fitting_calibration(&window_title, ZoomLevel::L1, client_size));
+
+    let (frame, waited_ms) = if let Some(cal) = fitting {
+        let clock = SystemClock::new();
+        let still = wait_for_still(&mut source, cal.crop, &clock, StillOptions::default())?;
+        (still.frame, Some(still.waited_ms))
+    } else {
+        let region = Rect::new(0, 0, client_size.width, client_size.height);
+        (source.grab(region)?, None)
+    };
     let bmp_bytes = encode_bmp(&frame);
 
     let debug_dir = paths::output_dir().join("debug");
@@ -70,12 +124,73 @@ fn save_test_frame_sync(window_id: String) -> CmdResult<TestFrameResult> {
         path: file_path.display().to_string(),
         width: frame.size().width,
         height: frame.size().height,
+        waited_ms,
     })
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewResult {
+    data_url: String,
+    width: u32,
+    height: u32,
+    scale: u32,
+    client_size: Size,
+}
+
+#[tauri::command]
+pub async fn capture_preview(window_id: String) -> CmdResult<PreviewResult> {
+    tauri::async_runtime::spawn_blocking(move || capture_preview_sync(window_id))
+        .await
+        .map_err(|e| CommandError {
+            code: "port",
+            message: format!("preview task failed: {e}"),
+        })?
+}
+
+fn capture_preview_sync(window_id: String) -> CmdResult<PreviewResult> {
+    let mut source = WinFrameSource { window_id };
+    let client_size = source.client_size()?;
+    let region = Rect::new(0, 0, client_size.width, client_size.height);
+    let frame = source.grab(region)?;
+    let preview = encode_preview(&frame)?;
+    Ok(PreviewResult {
+        data_url: preview.data_url,
+        width: preview.width,
+        height: preview.height,
+        scale: preview.scale,
+        client_size: preview.client_size,
+    })
+}
+
+fn config_path(app: &AppHandle) -> mapstitch_core::Result<std::path::PathBuf> {
+    Ok(paths::config_dir(app)?.join("calibration.json"))
+}
+
+fn load_app_config(app: &AppHandle) -> mapstitch_core::Result<AppConfig> {
+    let path = config_path(app)?;
+    match std::fs::read_to_string(&path) {
+        Ok(raw) => serde_json::from_str(&raw)
+            .map_err(|e| Error::Port(format!("parse calibration config failed: {e}"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AppConfig::default()),
+        Err(e) => Err(Error::Port(format!("read calibration config failed: {e}"))),
+    }
+}
+
+fn save_app_config(app: &AppHandle, config: &AppConfig) -> mapstitch_core::Result<()> {
+    let dir = paths::config_dir(app)?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| Error::Port(format!("create config directory failed: {e}")))?;
+    let path = dir.join("calibration.json");
+    let json = serde_json::to_string_pretty(config)
+        .map_err(|e| Error::Port(format!("serialize calibration config failed: {e}")))?;
+    std::fs::write(&path, json)
+        .map_err(|e| Error::Port(format!("write calibration config failed: {e}")))?;
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[expect(dead_code, reason = "calibration is built in phase 2")]
 pub struct CalibrationInput {
     window_id: String,
     level: ZoomLevel,
@@ -83,9 +198,31 @@ pub struct CalibrationInput {
 }
 
 #[tauri::command]
-pub fn save_calibration(input: CalibrationInput) -> CmdResult<()> {
-    let _ = input;
-    Err(Error::NotImplemented("calibration").into())
+pub fn save_calibration(app: AppHandle, input: CalibrationInput) -> CmdResult<()> {
+    let source = WinFrameSource {
+        window_id: input.window_id.clone(),
+    };
+    let client_size = source.client_size()?;
+    let window_title = mapstitch_win::window_title(&input.window_id)?;
+    let calibration = Calibration {
+        client_size,
+        level: input.level,
+        crop: input.crop,
+    };
+    let mut config = load_app_config(&app)?;
+    config.upsert_calibration(window_title, calibration)?;
+    save_app_config(&app, &config)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn load_calibration(
+    app: AppHandle,
+    window_title: String,
+    level: ZoomLevel,
+) -> CmdResult<Option<Calibration>> {
+    let config = load_app_config(&app)?;
+    Ok(config.find_calibration(&window_title, level))
 }
 
 #[derive(Debug, Deserialize)]
@@ -108,13 +245,69 @@ pub fn stop_capture() -> CmdResult<()> {
 }
 
 #[tauri::command]
-pub fn stitch(capture_id: String) -> CmdResult<()> {
-    let _ = capture_id;
-    Err(Error::NotImplemented("stitch").into())
+pub async fn stitch(app: tauri::AppHandle, capture_id: String) -> CmdResult<StitchSummary> {
+    tauri::async_runtime::spawn_blocking(move || stitch_sync(app, capture_id))
+        .await
+        .map_err(|e| CommandError {
+            code: "port",
+            message: format!("stitch task failed: {e}"),
+        })?
+}
+
+fn stitch_sync(app: tauri::AppHandle, capture_id: String) -> CmdResult<StitchSummary> {
+    validate_capture_id(&capture_id)?;
+    let capture_dir = paths::output_dir().join(&capture_id);
+    if !capture_dir.is_dir() {
+        return Err(Error::Invalid(format!(
+            "capture folder not found: {}",
+            capture_dir.display()
+        ))
+        .into());
+    }
+
+    let mut store = DiskTileStore::new(capture_dir);
+    let raw = store.read_file("manifest.json")?;
+    let text = String::from_utf8(raw)
+        .map_err(|e| Error::Invalid(format!("manifest.json is not UTF-8: {e}")))?;
+    let doc = decode_manifest_json(&text)?;
+
+    let sink = TauriEventSink(app);
+    let report = Stitcher::new().stitch_detailed(&doc.manifest, &doc.links, &mut store, &sink)?;
+
+    let date = doc.date.unwrap_or(capture_id);
+    install_viewer(
+        &mut store,
+        &ViewerConfig {
+            date,
+            tile_count: doc.manifest.tiles.len() as u32,
+            layers: vec![ViewerLayer {
+                level: doc.manifest.level,
+                tiles_url: "map_files/".into(),
+                format: "jpg".into(),
+                tile_size: 256,
+                overlap: 0,
+                width: report.summary.width,
+                height: report.summary.height,
+            }],
+        },
+    )?;
+
+    Ok(report.summary)
 }
 
 #[tauri::command]
-pub fn open_output(capture_id: String) -> CmdResult<()> {
-    let _ = capture_id;
-    Err(Error::NotImplemented("open output").into())
+pub async fn open_output(capture_id: String) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || open_output_sync(capture_id))
+        .await
+        .map_err(|e| CommandError {
+            code: "port",
+            message: format!("open output task failed: {e}"),
+        })?
+}
+
+fn open_output_sync(capture_id: String) -> CmdResult<()> {
+    validate_capture_id(&capture_id)?;
+    let index_path = paths::output_dir().join(&capture_id).join("index.html");
+    open_in_browser(&index_path)?;
+    Ok(())
 }

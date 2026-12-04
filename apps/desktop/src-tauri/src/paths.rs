@@ -1,5 +1,14 @@
 use std::path::{Path, PathBuf};
 
+use tauri::{AppHandle, Manager};
+
+/// Returns the application configuration directory resolved by Tauri.
+pub fn config_dir(app: &AppHandle) -> mapstitch_core::Result<PathBuf> {
+    app.path()
+        .app_config_dir()
+        .map_err(|e| mapstitch_core::Error::Port(format!("resolve app config dir failed: {e}")))
+}
+
 /// Returns the root `output/` directory.
 ///
 /// In dev builds this points to the repository/worktree `output/` folder (git-ignored);
