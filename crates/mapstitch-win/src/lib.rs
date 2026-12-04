@@ -78,6 +78,16 @@ impl TileStore for DiskTileStore {
         Err(Error::NotImplemented("tile store"))
     }
 
+    fn write_pyramid_tile(
+        &mut self,
+        _level: u32,
+        _col: u32,
+        _row: u32,
+        _frame: &Frame,
+    ) -> Result<()> {
+        Err(Error::NotImplemented("tile store"))
+    }
+
     fn write_file(&mut self, _relative_path: &str, _bytes: &[u8]) -> Result<()> {
         Err(Error::NotImplemented("tile store"))
     }
