@@ -122,7 +122,7 @@ tiles and pyramid files), `Clock` (now, sleep), `EventSink` (progress events).
 and `Stitcher` (tiles + offsets → positions → pyramid). Tauri commands only build
 these with adapters and call them.
 
-**Commands (src/lib/ipc.ts):** `listWindows()`, `saveCalibration(input)`,
+**Commands (src/lib/ipc.ts):** `listWindows()`, `saveTestFrame(windowId)`, `saveCalibration(input)`,
 `startCapture(settings)`, `stopCapture()`, `stitch(captureId)`,
 `openOutput(captureId)`. Events: `capture-progress`, `capture-finished`,
 `stitch-progress`.
@@ -156,7 +156,7 @@ with mocks for design work (rule 11).
 |---|---|---|
 | 0 | Scaffold: Cargo workspace, Tauri 2 + React app, ports, guard tests, CI checks | app window opens with the window-picker screen on mock data; checks green |
 | 1 | Analyse owner's recording (ffmpeg frames) → fixtures; core offset matcher | matcher on synthetic frames done; real fixtures from the owner's recordings pending (target: offsets between fixture frames measured within ±2 px) |
-| 2 | Windows capture + window picker + calibration | app saves cropped still frames of the game window |
+| 2 | Windows capture + window picker + calibration | real window list + single-frame WGC/PrintWindow capture + Save test frame BMP done (owner test with game pending); calibration UI and still-frame check pending (target: app saves cropped still frames of the game window) |
 | 3 | Auto drag + snake planner + edge detection | app covers a whole L1 map unattended and stops at the edges |
 | 4 | Stitch solver + pyramid + viewer | `index.html` shows the L1 map with no seam > 2 px |
 | 5 | L2 capture at scale + both levels as viewer layers | full L2 map viewable in Chrome |
