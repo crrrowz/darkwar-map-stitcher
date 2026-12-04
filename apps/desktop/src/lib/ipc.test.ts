@@ -18,6 +18,22 @@ describe("ipc on the mock platform", () => {
     });
   });
 
+  it("saves a mock test frame with the path and dimensions shape", async () => {
+    const windows = await ipc.listWindows();
+    const res = await ipc.saveTestFrame(windows[0].id);
+    expect(res).toEqual({
+      path: expect.stringMatching(/\.bmp$/),
+      width: windows[0].clientSize.width,
+      height: windows[0].clientSize.height,
+    });
+
+    const err = await ipc.saveTestFrame("0xDEAD").then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(isCommandError(err) && err.code).toBe("invalid");
+  });
+
   it("rejects unbuilt commands with a not_implemented CommandError", async () => {
     const error = await ipc.stopCapture().then(
       () => null,
@@ -33,5 +49,12 @@ describe("translate", () => {
       "1920 × 1080 px",
     );
     expect(translate("ar", "selected", {})).toBe("المختارة: {title}");
+    expect(
+      translate("ar", "savedTestFrame", {
+        w: 1920,
+        h: 1080,
+        path: "output/debug/mock.bmp",
+      }),
+    ).toBe("تم حفظ إطار بحجم 1920 × 1080 بكسل في output/debug/mock.bmp");
   });
 });

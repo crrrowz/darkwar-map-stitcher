@@ -12,21 +12,42 @@ use std::time::{Duration, Instant};
 use mapstitch_core::{
     Clock, Drag, Error, Frame, FrameSource, Pointer, Rect, Result, TileId, TileStore, WindowInfo,
 };
+use windows::Win32::System::SystemInformation::GetLocalTime;
+
+mod capture;
+mod window_list;
+
+/// Formats the current local wall-clock time as `YYYYMMDD-HHMMSS`.
+pub fn local_timestamp_compact() -> String {
+    // SAFETY: `GetLocalTime` writes to a valid `SYSTEMTIME` pointer.
+    let st = unsafe { GetLocalTime() };
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+    )
+}
 
 /// Lists top-level windows the user can pick as the game window.
 pub fn list_windows() -> Result<Vec<WindowInfo>> {
-    Err(Error::NotImplemented("window list"))
+    window_list::enumerate_windows()
 }
 
-/// Captures frames of one game window (HWND kept as text until phase 2).
+/// Captures frames of one game window (HWND kept as text).
 #[derive(Debug, Clone)]
 pub struct WinFrameSource {
     pub window_id: String,
 }
 
+impl WinFrameSource {
+    /// Queries the window's current client area size in physical pixels.
+    pub fn client_size(&self) -> Result<mapstitch_core::Size> {
+        capture::query_client_size(&self.window_id)
+    }
+}
+
 impl FrameSource for WinFrameSource {
-    fn grab(&mut self, _region: Rect) -> Result<Frame> {
-        Err(Error::NotImplemented("window capture"))
+    fn grab(&mut self, region: Rect) -> Result<Frame> {
+        capture::grab_window_region(&self.window_id, region)
     }
 }
 
@@ -106,12 +127,16 @@ mod tests {
 
     #[test]
     fn stubs_report_not_implemented() {
-        assert_eq!(list_windows(), Err(Error::NotImplemented("window list")));
-        let mut frames = WinFrameSource {
+        let mut pointer = WinPointer {
             window_id: "0".into(),
         };
         assert!(matches!(
-            frames.grab(Rect::new(0, 0, 10, 10)),
+            pointer.drag(&Drag {
+                from: mapstitch_core::Point::new(0, 0),
+                to: mapstitch_core::Point::new(10, 10),
+                move_ms: 100,
+                hold_ms: 50,
+            }),
             Err(Error::NotImplemented(_))
         ));
     }

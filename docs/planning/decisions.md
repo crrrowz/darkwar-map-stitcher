@@ -43,3 +43,15 @@ changed only by a new entry that names the one it replaces.
   TypeScript is pinned to 6.0 because `typescript-eslint` does not support 7 yet. DTO
   types are hand-written in `src/lib/ipc.ts` for now; generating them (ts-rs/specta)
   needs a new owner decision. Owner to confirm.
+- **D14 — 2026-12-04 — Add `windows = "0.62"` (`0.62.2` in lockfile) to
+  `crates/mapstitch-win` (owner approved).** Required for Win32 window
+  enumeration (`EnumWindows`, `DwmGetWindowAttribute`), Windows Graphics Capture
+  + D3D11 texture readback, `PrintWindow` fallback, and local timestamps.
+  Features: `Win32_Foundation`, `Win32_Graphics_Direct3D`,
+  `Win32_Graphics_Direct3D11`, `Win32_Graphics_Dwm`, `Win32_Graphics_Dxgi`,
+  `Win32_Graphics_Dxgi_Common`, `Win32_Graphics_Gdi`, `Win32_Storage_Xps`,
+  `Win32_System_Com`, `Win32_System_SystemInformation`,
+  `Win32_System_Threading`, `Win32_System_WinRT`,
+  `Win32_System_WinRT_Direct3D11`, `Win32_System_WinRT_Graphics_Capture`,
+  `Win32_UI_WindowsAndMessaging`, `Graphics`, `Graphics_Capture`,
+  `Graphics_DirectX`, `Graphics_DirectX_Direct3D11`.

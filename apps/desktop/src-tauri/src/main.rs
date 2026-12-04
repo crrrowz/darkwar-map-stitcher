@@ -3,11 +3,13 @@
 
 mod commands;
 mod events;
+mod paths;
 
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             commands::list_windows,
+            commands::save_test_frame,
             commands::save_calibration,
             commands::start_capture,
             commands::stop_capture,

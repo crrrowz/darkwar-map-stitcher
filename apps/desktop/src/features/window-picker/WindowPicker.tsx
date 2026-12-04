@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { ipc, isCommandError, type WindowInfo } from "../../lib/ipc";
+import {
+  ipc,
+  isCommandError,
+  type TestFrameResult,
+  type WindowInfo,
+} from "../../lib/ipc";
 import { useStrings } from "../../lib/i18n";
 
 type Load =
@@ -7,15 +12,23 @@ type Load =
   | { state: "ready"; windows: WindowInfo[] }
   | { state: "error"; error: unknown };
 
+type SaveTest =
+  | { state: "idle" }
+  | { state: "saving" }
+  | { state: "saved"; result: TestFrameResult }
+  | { state: "error"; error: unknown };
+
 export function WindowPicker() {
   const { t } = useStrings();
   const [load, setLoad] = useState<Load>({ state: "loading" });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [notice, setNotice] = useState(false);
+  const [saveTest, setSaveTest] = useState<SaveTest>({ state: "idle" });
 
   const refresh = useCallback(() => {
     setLoad({ state: "loading" });
     setNotice(false);
+    setSaveTest({ state: "idle" });
     ipc.listWindows().then(
       (windows) => setLoad({ state: "ready", windows }),
       (error: unknown) => setLoad({ state: "error", error }),
@@ -28,11 +41,29 @@ export function WindowPicker() {
   const selected = windows.find((w) => w.id === selectedId) ?? null;
 
   function errorText(error: unknown): string {
-    if (isCommandError(error) && error.code === "not_implemented") {
-      return t("errNotImplemented");
+    if (isCommandError(error)) {
+      if (error.code === "not_implemented") {
+        return t("errNotImplemented");
+      }
+      if (error.code === "invalid") {
+        return t("errInvalid", { message: error.message });
+      }
+      if (error.code === "port") {
+        return t("errPort", { message: error.message });
+      }
+      return t("errGeneric", { message: error.message });
     }
-    const message = isCommandError(error) ? error.message : String(error);
-    return t("errGeneric", { message });
+    return t("errGeneric", { message: String(error) });
+  }
+
+  function handleSaveTestFrame() {
+    if (!selected) return;
+    setNotice(false);
+    setSaveTest({ state: "saving" });
+    ipc.saveTestFrame(selected.id).then(
+      (result) => setSaveTest({ state: "saved", result }),
+      (error: unknown) => setSaveTest({ state: "error", error }),
+    );
   }
 
   return (
@@ -82,6 +113,7 @@ export function WindowPicker() {
                   onChange={() => {
                     setSelectedId(w.id);
                     setNotice(false);
+                    setSaveTest({ state: "idle" });
                   }}
                 />
                 <span className="row-main">
@@ -103,21 +135,53 @@ export function WindowPicker() {
       )}
 
       <footer className="card-foot">
-        <span className="muted" role="status">
-          {notice
-            ? t("calibrationLater")
-            : selected
-              ? t("selected", { title: selected.title })
-              : ""}
-        </span>
-        <button
-          type="button"
-          className="primary"
-          disabled={!selected}
-          onClick={() => setNotice(true)}
-        >
-          {t("continue")}
-        </button>
+        <div className="foot-status">
+          {saveTest.state === "saving" && (
+            <span className="muted" role="status">
+              {t("savingTestFrame")}
+            </span>
+          )}
+          {saveTest.state === "saved" && (
+            <span className="muted path-note" role="status">
+              {t("savedTestFrame", {
+                w: saveTest.result.width,
+                h: saveTest.result.height,
+                path: saveTest.result.path,
+              })}
+            </span>
+          )}
+          {saveTest.state === "error" && (
+            <span className="error-note" role="alert">
+              {errorText(saveTest.error)}
+            </span>
+          )}
+          {saveTest.state === "idle" && (
+            <span className="muted" role="status">
+              {notice
+                ? t("calibrationLater")
+                : selected
+                  ? t("selected", { title: selected.title })
+                  : ""}
+            </span>
+          )}
+        </div>
+        <div className="foot-actions">
+          <button
+            type="button"
+            disabled={!selected || saveTest.state === "saving"}
+            onClick={handleSaveTestFrame}
+          >
+            {t("saveTestFrame")}
+          </button>
+          <button
+            type="button"
+            className="primary"
+            disabled={!selected}
+            onClick={() => setNotice(true)}
+          >
+            {t("continue")}
+          </button>
+        </div>
       </footer>
     </section>
   );

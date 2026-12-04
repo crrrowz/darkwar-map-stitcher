@@ -2,9 +2,13 @@
 //! Names and argument shapes are the contract in `apps/desktop/src/lib/ipc.ts`.
 
 use mapstitch_core::{
-    CaptureSettings, CaptureSummary, Capturer, Error, Rect, WindowInfo, ZoomLevel,
+    CaptureSettings, CaptureSummary, Capturer, Error, FrameSource, Rect, WindowInfo, ZoomLevel,
+    encode_bmp,
 };
+use mapstitch_win::WinFrameSource;
 use serde::{Deserialize, Serialize};
+
+use crate::paths;
 
 /// Error DTO for the UI: a stable `code` it translates, plus an English message for logs.
 #[derive(Debug, Serialize)]
@@ -27,6 +31,46 @@ type CmdResult<T> = Result<T, CommandError>;
 #[tauri::command]
 pub fn list_windows() -> CmdResult<Vec<WindowInfo>> {
     Ok(mapstitch_win::list_windows()?)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestFrameResult {
+    path: String,
+    width: u32,
+    height: u32,
+}
+
+#[tauri::command]
+pub async fn save_test_frame(window_id: String) -> CmdResult<TestFrameResult> {
+    tauri::async_runtime::spawn_blocking(move || save_test_frame_sync(window_id))
+        .await
+        .map_err(|e| CommandError {
+            code: "port",
+            message: format!("capture task failed: {e}"),
+        })?
+}
+
+fn save_test_frame_sync(window_id: String) -> CmdResult<TestFrameResult> {
+    let mut source = WinFrameSource { window_id };
+    let client_size = source.client_size()?;
+    let region = Rect::new(0, 0, client_size.width, client_size.height);
+    let frame = source.grab(region)?;
+    let bmp_bytes = encode_bmp(&frame);
+
+    let debug_dir = paths::output_dir().join("debug");
+    std::fs::create_dir_all(&debug_dir)
+        .map_err(|e| Error::Port(format!("create output directory failed: {e}")))?;
+
+    let file_path = debug_dir.join(format!("{}.bmp", mapstitch_win::local_timestamp_compact()));
+    std::fs::write(&file_path, bmp_bytes)
+        .map_err(|e| Error::Port(format!("write BMP file failed: {e}")))?;
+
+    Ok(TestFrameResult {
+        path: file_path.display().to_string(),
+        width: frame.size().width,
+        height: frame.size().height,
+    })
 }
 
 #[derive(Debug, Deserialize)]
