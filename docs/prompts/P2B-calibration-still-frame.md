@@ -123,6 +123,13 @@ Work only inside that worktree. Run `pnpm install` in apps/desktop of the worktr
             saved size and the wait in ms (EN + AR strings).
             Targets: vitest for the mock path; manual check below.
 
+ P2A-REV-4  When the game restarts its HWND changes and Save test frame shows
+            "invalid input: window 0x... no longer exists" (seen by the owner). Fix: on that error,
+            refresh the window list once and re-select the window with the same title + process
+            name; if found, retry the action; if not, show a translated "game window closed —
+            open the game and press Refresh" message. Targets: vitest with the mock (first call
+            fails with a stale id, list returns a new id for "DarkWar" -> retry succeeds); EN + AR.
+
  P2B-DOCS   plan.md phase 2 row (done / pending), decisions.md D15 if a dependency was added,
             README only if run steps changed.
 
