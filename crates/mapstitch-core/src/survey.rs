@@ -102,9 +102,38 @@ impl SurveyPassOptions {
 }
 
 /// True when the picture did not change between two settled frames (the map did not move).
+/// Owner rule (D22): the picture also counts as unchanged when at least
+/// [`EDGE_SAME_PIXEL_FRACTION`] of the pixels kept their grey level (within
+/// [`EDGE_SAME_PIXEL_TOLERANCE`]), so a walking unit or a banner does not hide the edge.
 fn picture_unchanged(a: &Frame, b: &Frame) -> Result<bool> {
-    Ok(frame_difference(a, b)? <= DEFAULT_EDGE_UNCHANGED_THRESHOLD)
+    if frame_difference(a, b)? <= DEFAULT_EDGE_UNCHANGED_THRESHOLD {
+        return Ok(true);
+    }
+    let size = a.size();
+    let grey = |p: &[u8]| (p[0] as i32 + 2 * p[1] as i32 + p[2] as i32) / 4;
+    let (mut same, mut total) = (0u64, 0u64);
+    for y in (0..size.height).step_by(2) {
+        let (ra, rb) = (
+            a.row(y)
+                .ok_or_else(|| Error::Invalid("row out of range".into()))?,
+            b.row(y)
+                .ok_or_else(|| Error::Invalid("row out of range".into()))?,
+        );
+        for x in (0..size.width as usize).step_by(2) {
+            let i = x * Frame::BYTES_PER_PIXEL;
+            if (grey(&ra[i..i + 3]) - grey(&rb[i..i + 3])).abs() <= EDGE_SAME_PIXEL_TOLERANCE {
+                same += 1;
+            }
+            total += 1;
+        }
+    }
+    Ok(total > 0 && same as f64 >= total as f64 * EDGE_SAME_PIXEL_FRACTION)
 }
+
+/// Share of pixels that must keep their grey level for "the picture did not change" (owner: 90 %).
+const EDGE_SAME_PIXEL_FRACTION: f64 = 0.90;
+/// Grey-level difference still counted as "the same pixel" (capture noise, light flicker).
+const EDGE_SAME_PIXEL_TOLERANCE: i32 = 12;
 
 /// Rectifies `frame` with the pass perspective, or returns it unchanged.
 fn track_frame(opts: &SurveyPassOptions, frame: &Frame) -> Result<Frame> {
@@ -458,12 +487,18 @@ pub fn run_survey_pass(
 
             seek_strokes += 1;
             total_strokes += 1;
-            // Edge rule (owner): the stroke did not change the picture -> the map is at its edge.
-            if picture_unchanged(&start_frame, &settled)? {
+            // Edge rule (owner): the stroke did not change the picture -> the map is at its edge,
+            // unless the matcher confidently saw a real move (plain green can look 90 % alike).
+            let unchanged = picture_unchanged(&start_frame, &settled)?;
+            let step = seek_tracker.feed(track_frame(opts, &settled)?)?;
+            let seek_delta = match opts.axis {
+                SurveyAxis::Width => -step.step.dx,
+                SurveyAxis::Height => -step.step.dy,
+            };
+            if unchanged && !(step.confident && seek_delta > opts.edge_tolerance_px as i32) {
                 start_frame = settled;
                 break;
             }
-            let step = seek_tracker.feed(track_frame(opts, &settled)?)?;
             if !step.confident {
                 // The picture moved but could not be matched: keep going toward the edge.
                 seek_unsure += 1;
@@ -604,13 +639,19 @@ pub fn run_survey_pass(
 
         measure_strokes += 1;
         total_strokes += 1;
-        // Edge rule (owner): the stroke did not change the picture -> the far edge is reached.
-        if picture_unchanged(&prev_settled, &settled)? {
+        // Edge rule (owner): the stroke did not change the picture -> the far edge is reached,
+        // unless the matcher confidently saw a real move (plain green can look 90 % alike).
+        let unchanged = picture_unchanged(&prev_settled, &settled)?;
+        prev_settled = settled.clone();
+        let step = tracker.feed(track_frame(opts, &settled)?)?;
+        let step_delta = match opts.axis {
+            SurveyAxis::Width => step.step.dx,
+            SurveyAxis::Height => step.step.dy,
+        };
+        if unchanged && !(step.confident && step_delta > opts.edge_tolerance_px as i32) {
             stop_reason = SurveyStopReason::EdgeReached;
             break;
         }
-        prev_settled = settled.clone();
-        let step = tracker.feed(track_frame(opts, &settled)?)?;
         if !step.confident {
             // The picture moved but could not be matched. Do not stop: count this stroke as the
             // last good step (or the stroke length) and mark the total as estimated (partial).
@@ -684,4 +725,59 @@ pub fn run_survey_pass(
             scale_check,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Textured test frame: a deterministic pseudo-random grey pattern in 4 x 4 blocks.
+    fn textured(w: u32, h: u32, shift_x: u32) -> Frame {
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let bx = (x + shift_x) / 4;
+                let by = y / 4;
+                let v = (bx.wrapping_mul(2_654_435_761) ^ by.wrapping_mul(40_503)) >> 7;
+                let g = (v % 200) as u8 + 20;
+                let i = ((y * w + x) * 4) as usize;
+                px[i..i + 4].copy_from_slice(&[g, g, g, 255]);
+            }
+        }
+        Frame::new(Size::new(w, h), (w * 4) as usize, px).expect("frame")
+    }
+
+    /// Paints `count` solid squares of side `side` at fixed spots (a moving unit or a banner).
+    fn with_squares(frame: &Frame, count: u32, side: u32) -> Frame {
+        let size = frame.size();
+        let mut px = Vec::with_capacity((size.width * size.height * 4) as usize);
+        for y in 0..size.height {
+            px.extend_from_slice(&frame.row(y).expect("row")[..(size.width * 4) as usize]);
+        }
+        for k in 0..count {
+            let x0 = (k * 37) % (size.width - side);
+            let y0 = (k * 53) % (size.height - side);
+            for y in y0..y0 + side {
+                for x in x0..x0 + side {
+                    let i = ((y * size.width + x) * 4) as usize;
+                    px[i..i + 4].copy_from_slice(&[250, 0, 250, 255]);
+                }
+            }
+        }
+        Frame::new(size, (size.width * 4) as usize, px).expect("frame")
+    }
+
+    #[test]
+    fn edge_rule_ignores_a_few_moving_things_but_not_a_moved_map() {
+        let a = textured(200, 160, 0);
+        // ~6 % of the picture changes (a unit walking, a banner): still "the same picture".
+        let busy = with_squares(&a, 4, 22);
+        assert!(picture_unchanged(&a, &busy).expect("compare"));
+        // The map moved by 12 px: the picture changed.
+        let moved = textured(200, 160, 12);
+        assert!(!picture_unchanged(&a, &moved).expect("compare"));
+        // ~20 % changed: not the same picture.
+        let very_busy = with_squares(&a, 12, 22);
+        assert!(!picture_unchanged(&a, &very_busy).expect("compare"));
+    }
 }
