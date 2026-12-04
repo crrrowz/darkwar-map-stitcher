@@ -1,7 +1,6 @@
 # Prompt — P2A: real window list + capture of the game window
 
-Status: ready to send (P1A merged 2026-12-04). Earlier note: P1A and P2A both add one
-line to crates/mapstitch-core/src/lib.rs, an easy merge). Written: 2026-12-04.
+Status: ready to send (P1A merged 2026-12-04). Written: 2026-12-04.
 Phase 2 of `docs/planning/plan.md`, first half (calibration UI is P2B). Heavy builds: yes (owner's
 OK each time). New dependency: the `windows` crate — the agent must get the owner's OK before adding
 it and record it as D14 in decisions.md. API change: one new Tauri command `save_test_frame`.
