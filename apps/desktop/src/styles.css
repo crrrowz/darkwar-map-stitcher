@@ -199,3 +199,24 @@ input:focus-visible {
 .row-size {
   white-space: nowrap;
 }
+
+.foot-status {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
+.path-note {
+  overflow-wrap: anywhere;
+}
+
+.error-note {
+  color: var(--danger);
+  font-size: 0.9rem;
+}

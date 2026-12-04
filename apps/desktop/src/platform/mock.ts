@@ -30,6 +30,18 @@ export const MOCK_WINDOWS = [
 
 const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
   list_windows: () => MOCK_WINDOWS,
+  save_test_frame: (args) => {
+    const id = typeof args?.windowId === "string" ? args.windowId : "";
+    const win = MOCK_WINDOWS.find((w) => w.id === id);
+    if (!win) {
+      throw { code: "invalid", message: `mock: unknown window ${id}` };
+    }
+    return {
+      path: "output/debug/mock-20261204-120000.bmp",
+      width: win.clientSize.width,
+      height: win.clientSize.height,
+    };
+  },
 };
 
 export const mockPlatform: Platform = {

@@ -12,9 +12,14 @@ const en = {
   empty: "No windows found. Open the game, then press Refresh.",
   windowSize: "{w} × {h} px",
   continue: "Continue to calibration",
+  saveTestFrame: "Save test frame",
+  savingTestFrame: "Saving test frame…",
+  savedTestFrame: "Saved {w} × {h} px frame to {path}",
   selected: "Selected: {title}",
   calibrationLater: "Calibration is not built yet (phase 2).",
   errNotImplemented: "Listing windows is not built yet (phase 2).",
+  errInvalid: "Invalid window or capture region: {message}",
+  errPort: "Capture failed: {message}",
   errGeneric: "Something went wrong: {message}",
 } as const;
 
@@ -32,9 +37,14 @@ const ar: Record<StringKey, string> = {
   empty: "لم يتم العثور على نوافذ. افتح اللعبة ثم اضغط تحديث.",
   windowSize: "{w} × {h} بكسل",
   continue: "متابعة إلى المعايرة",
+  saveTestFrame: "حفظ إطار تجريبي",
+  savingTestFrame: "جارٍ حفظ الإطار التجريبي…",
+  savedTestFrame: "تم حفظ إطار بحجم {w} × {h} بكسل في {path}",
   selected: "المختارة: {title}",
   calibrationLater: "المعايرة غير جاهزة بعد (المرحلة 2).",
   errNotImplemented: "عرض النوافذ غير جاهز بعد (المرحلة 2).",
+  errInvalid: "نافذة أو منطقة التقاط غير صالحة: {message}",
+  errPort: "فشل الالتقاط: {message}",
   errGeneric: "حدث خطأ: {message}",
 };
 

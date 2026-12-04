@@ -12,9 +12,20 @@ use std::time::{Duration, Instant};
 use mapstitch_core::{
     Clock, Drag, Error, Frame, FrameSource, Pointer, Rect, Result, TileId, TileStore, WindowInfo,
 };
+use windows::Win32::System::SystemInformation::GetLocalTime;
 
 mod capture;
 mod window_list;
+
+/// Formats the current local wall-clock time as `YYYYMMDD-HHMMSS`.
+pub fn local_timestamp_compact() -> String {
+    // SAFETY: `GetLocalTime` writes to a valid `SYSTEMTIME` pointer.
+    let st = unsafe { GetLocalTime() };
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+    )
+}
 
 /// Lists top-level windows the user can pick as the game window.
 pub fn list_windows() -> Result<Vec<WindowInfo>> {

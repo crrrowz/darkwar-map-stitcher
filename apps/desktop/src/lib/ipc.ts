@@ -57,6 +57,12 @@ export interface CaptureSummary {
   tiles: number;
 }
 
+export interface TestFrameResult {
+  path: string;
+  width: number;
+  height: number;
+}
+
 /** Error every command rejects with. `code` is translated by the UI. */
 export interface CommandError {
   code: "not_implemented" | "invalid" | "port" | string;
@@ -73,6 +79,8 @@ export function isCommandError(e: unknown): e is CommandError {
 
 export const ipc = {
   listWindows: () => platform.invoke<WindowInfo[]>("list_windows"),
+  saveTestFrame: (windowId: string) =>
+    platform.invoke<TestFrameResult>("save_test_frame", { windowId }),
   saveCalibration: (input: CalibrationInput) =>
     platform.invoke<void>("save_calibration", { input }),
   startCapture: (input: StartCaptureInput) =>
