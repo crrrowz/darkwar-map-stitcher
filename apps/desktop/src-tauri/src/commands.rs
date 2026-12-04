@@ -716,6 +716,14 @@ pub fn start_survey(
         .as_ref()
         .and_then(|rec| load_reference_frame(&app, rec));
 
+    // D21: the game camera is tilted. When a perspective was measured for this level, window size
+    // and crop, the survey rectifies frames for exact steps; without one it still runs and stops
+    // where the picture stops changing (the total is then marked as estimated).
+    let perspective = config
+        .find_perspective(level, Some(client_size))
+        .filter(|p| p.crop_size == cal.crop.size)
+        .map(|p| p.perspective);
+
     // Bring the game window to the foreground once before starting focus monitoring (D3 allowed).
     focus_window_once(&window_id)?;
 
@@ -732,7 +740,8 @@ pub fn start_survey(
             let mut pointer = WinPointer::with_crop(window_id, cal.crop).with_safety(safety_hook);
             let clock = SystemClock::new();
             let sink = TauriEventSink(app.clone());
-            let opts = SurveyPassOptions::new(cal.crop, axis);
+            let mut opts = SurveyPassOptions::new(cal.crop, axis);
+            opts.perspective = perspective;
             let stop_check = || safety.check_reason().map(map_safety_reason);
 
             let res = run_survey_pass(

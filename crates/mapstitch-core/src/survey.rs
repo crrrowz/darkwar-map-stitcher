@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::drag::{DEFAULT_DRAG_MARGIN_PX, inner_crop_bounds};
 use crate::error::{Error, Result};
 use crate::frame::Frame;
-use crate::geometry::{Point, Rect};
+use crate::geometry::{Point, Rect, Size};
+use crate::perspective::Perspective;
 use crate::ports::{Clock, CoreEvent, Drag, EventSink, FrameSource, Pointer};
 use crate::preview::{MAX_LIVE_PREVIEW_WIDTH, encode_preview_max_width};
 use crate::scale::{ScaleCheck, ScaleStatus, check_scale};
@@ -20,6 +21,11 @@ pub const DEFAULT_SURVEY_HOLD_MS: u32 = 150;
 pub const DEFAULT_EDGE_TOLERANCE_PX: u32 = 4;
 pub const DEFAULT_PREVIEW_INTERVAL_MS: u64 = 200;
 pub const DEFAULT_SURVEY_MAX_STROKES: u32 = 250;
+/// Mean grey difference at or below which two settled frames count as "the picture did not
+/// change": the map did not move, so the stroke hit the map edge.
+pub const DEFAULT_EDGE_UNCHANGED_THRESHOLD: f32 = 1.5;
+/// Unsure matches in a row (picture changes but cannot be matched) before the pass gives up.
+pub const DEFAULT_MAX_UNSURE_IN_ROW: u32 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,6 +68,10 @@ pub struct SurveyPassOptions {
     pub still_opts: StillOptions,
     pub preview_interval_ms: u64,
     pub max_strokes: u32,
+    /// Camera tilt for this level and crop (D21). When set, every frame is rectified before
+    /// tracking, so steps are measured on the flat ground and totals are in ground pixels.
+    /// Without it, a tilted camera makes full strokes match unconfidently and the pass stops early.
+    pub perspective: Option<Perspective>,
 }
 
 impl SurveyPassOptions {
@@ -78,7 +88,58 @@ impl SurveyPassOptions {
             still_opts: StillOptions::default(),
             preview_interval_ms: DEFAULT_PREVIEW_INTERVAL_MS,
             max_strokes: DEFAULT_SURVEY_MAX_STROKES,
+            perspective: None,
         }
+    }
+
+    /// Size of the frames the tracker sees (the rectified size when a perspective is set).
+    fn track_size(&self) -> Result<Size> {
+        match &self.perspective {
+            Some(p) => p.rectified_size(self.crop.size),
+            None => Ok(self.crop.size),
+        }
+    }
+}
+
+/// True when the picture did not change between two settled frames (the map did not move).
+/// Owner rule (D22): the picture also counts as unchanged when at least
+/// [`EDGE_SAME_PIXEL_FRACTION`] of the pixels kept their grey level (within
+/// [`EDGE_SAME_PIXEL_TOLERANCE`]), so a walking unit or a banner does not hide the edge.
+fn picture_unchanged(a: &Frame, b: &Frame) -> Result<bool> {
+    if frame_difference(a, b)? <= DEFAULT_EDGE_UNCHANGED_THRESHOLD {
+        return Ok(true);
+    }
+    let size = a.size();
+    let grey = |p: &[u8]| (p[0] as i32 + 2 * p[1] as i32 + p[2] as i32) / 4;
+    let (mut same, mut total) = (0u64, 0u64);
+    for y in (0..size.height).step_by(2) {
+        let (ra, rb) = (
+            a.row(y)
+                .ok_or_else(|| Error::Invalid("row out of range".into()))?,
+            b.row(y)
+                .ok_or_else(|| Error::Invalid("row out of range".into()))?,
+        );
+        for x in (0..size.width as usize).step_by(2) {
+            let i = x * Frame::BYTES_PER_PIXEL;
+            if (grey(&ra[i..i + 3]) - grey(&rb[i..i + 3])).abs() <= EDGE_SAME_PIXEL_TOLERANCE {
+                same += 1;
+            }
+            total += 1;
+        }
+    }
+    Ok(total > 0 && same as f64 >= total as f64 * EDGE_SAME_PIXEL_FRACTION)
+}
+
+/// Share of pixels that must keep their grey level for "the picture did not change" (owner: 90 %).
+const EDGE_SAME_PIXEL_FRACTION: f64 = 0.90;
+/// Grey-level difference still counted as "the same pixel" (capture noise, light flicker).
+const EDGE_SAME_PIXEL_TOLERANCE: i32 = 12;
+
+/// Rectifies `frame` with the pass perspective, or returns it unchanged.
+fn track_frame(opts: &SurveyPassOptions, frame: &Frame) -> Result<Frame> {
+    match &opts.perspective {
+        Some(p) => p.rectify(frame),
+        None => Ok(frame.clone()),
     }
 }
 
@@ -270,6 +331,10 @@ pub fn run_survey_pass(
     if opts.max_strokes == 0 {
         return Err(Error::Invalid("survey max_strokes must be > 0".into()));
     }
+    if let Some(p) = &opts.perspective {
+        p.validate_for_size(opts.crop.size)?;
+    }
+    let track_size = opts.track_size()?;
 
     let safe = inner_crop_bounds(opts.crop, opts.drag_margin_px)?;
     let pass_start_ms = clock.now_ms();
@@ -349,9 +414,10 @@ pub fn run_survey_pass(
     let mut start_frame = initial_frame;
     if opts.seek_start_edge {
         let seek_drag = build_axis_drag(opts, safe, false);
-        let mut seek_tracker = Tracker::new(TrackerOptions::for_frame_size(opts.crop.size))?;
-        seek_tracker.feed(start_frame.clone())?;
+        let mut seek_tracker = Tracker::new(TrackerOptions::for_frame_size(track_size))?;
+        seek_tracker.feed(track_frame(opts, &start_frame)?)?;
         let mut seek_strokes = 0u32;
+        let mut seek_unsure = 0u32;
 
         while seek_strokes < opts.max_strokes {
             if let Some(reason) = stop_check() {
@@ -421,8 +487,33 @@ pub fn run_survey_pass(
 
             seek_strokes += 1;
             total_strokes += 1;
-            let step = seek_tracker.feed(settled.clone())?;
+            // Edge rule (owner): the stroke did not change the picture -> the map is at its edge,
+            // unless the matcher confidently saw a real move (plain green can look 90 % alike).
+            let unchanged = picture_unchanged(&start_frame, &settled)?;
+            let step = seek_tracker.feed(track_frame(opts, &settled)?)?;
+            let seek_delta = match opts.axis {
+                SurveyAxis::Width => -step.step.dx,
+                SurveyAxis::Height => -step.step.dy,
+            };
+            if unchanged && !(step.confident && seek_delta > opts.edge_tolerance_px as i32) {
+                start_frame = settled;
+                break;
+            }
             if !step.confident {
+                // The picture moved but could not be matched: keep going toward the edge.
+                seek_unsure += 1;
+                start_frame = settled;
+                events.emit(CoreEvent::SurveyProgress {
+                    axis: opts.axis,
+                    phase: SurveyPhase::SeekingEdge,
+                    strokes: total_strokes,
+                    last_step_px: 0,
+                    total_px: 0,
+                    confident: false,
+                });
+                if seek_unsure < DEFAULT_MAX_UNSURE_IN_ROW {
+                    continue;
+                }
                 return finish_survey(
                     events,
                     SurveyPassResult {
@@ -439,6 +530,7 @@ pub fn run_survey_pass(
                     },
                 );
             }
+            seek_unsure = 0;
             let seek_moved = match opts.axis {
                 SurveyAxis::Width => -step.step.dx,
                 SurveyAxis::Height => -step.step.dy,
@@ -486,17 +578,25 @@ pub fn run_survey_pass(
     // Phase 2: Measure across the map (left -> right for Width, top -> bottom for Height).
     let reference_out = Some(start_frame.clone());
     let crop_span = match opts.axis {
-        SurveyAxis::Width => opts.crop.size.width,
-        SurveyAxis::Height => opts.crop.size.height,
+        SurveyAxis::Width => track_size.width,
+        SurveyAxis::Height => track_size.height,
     };
     let measure_drag = build_axis_drag(opts, safe, true);
-    let mut tracker = Tracker::new(TrackerOptions::for_frame_size(opts.crop.size))?;
-    tracker.feed(start_frame)?;
+    let mut tracker = Tracker::new(TrackerOptions::for_frame_size(track_size))?;
+    tracker.feed(track_frame(opts, &start_frame)?)?;
 
     let mut accumulated_span: i64 = 0;
     let mut measure_strokes: u32 = 0;
     let mut partial = false;
     let mut stop_reason = SurveyStopReason::EdgeReached;
+    let mut prev_settled = start_frame.clone();
+    let mut unsure_in_row = 0u32;
+    let mut guessed_steps = 0u32;
+    let mut last_good_delta: Option<i32> = None;
+    let stroke_len = match opts.axis {
+        SurveyAxis::Width => (measure_drag.from.x - measure_drag.to.x).abs(),
+        SurveyAxis::Height => (measure_drag.from.y - measure_drag.to.y).abs(),
+    };
 
     events.emit(CoreEvent::SurveyProgress {
         axis: opts.axis,
@@ -539,22 +639,43 @@ pub fn run_survey_pass(
 
         measure_strokes += 1;
         total_strokes += 1;
-        let step = tracker.feed(settled)?;
+        // Edge rule (owner): the stroke did not change the picture -> the far edge is reached,
+        // unless the matcher confidently saw a real move (plain green can look 90 % alike).
+        let unchanged = picture_unchanged(&prev_settled, &settled)?;
+        prev_settled = settled.clone();
+        let step = tracker.feed(track_frame(opts, &settled)?)?;
+        let step_delta = match opts.axis {
+            SurveyAxis::Width => step.step.dx,
+            SurveyAxis::Height => step.step.dy,
+        };
+        if unchanged && !(step.confident && step_delta > opts.edge_tolerance_px as i32) {
+            stop_reason = SurveyStopReason::EdgeReached;
+            break;
+        }
         if !step.confident {
-            // P1B-REV-2: never add an unconfident/guessed step to the width/height total.
-            partial = true;
-            stop_reason = SurveyStopReason::EdgeReachedOrUnsure;
+            // The picture moved but could not be matched. Do not stop: count this stroke as the
+            // last good step (or the stroke length) and mark the total as estimated (partial).
+            unsure_in_row += 1;
+            guessed_steps += 1;
+            if unsure_in_row >= DEFAULT_MAX_UNSURE_IN_ROW {
+                partial = true;
+                stop_reason = SurveyStopReason::EdgeReachedOrUnsure;
+                break;
+            }
+            let guess = last_good_delta.unwrap_or(stroke_len);
+            accumulated_span += guess as i64;
             let cur_total = (accumulated_span.max(0) as u32).saturating_add(crop_span);
             events.emit(CoreEvent::SurveyProgress {
                 axis: opts.axis,
                 phase: SurveyPhase::Measuring,
                 strokes: total_strokes,
-                last_step_px: 0,
+                last_step_px: guess,
                 total_px: cur_total,
                 confident: false,
             });
-            break;
+            continue;
         }
+        unsure_in_row = 0;
 
         let delta = match opts.axis {
             SurveyAxis::Width => step.step.dx,
@@ -566,6 +687,7 @@ pub fn run_survey_pass(
             break;
         }
 
+        last_good_delta = Some(delta);
         accumulated_span += delta as i64;
         let cur_total = (accumulated_span.max(0) as u32).saturating_add(crop_span);
         events.emit(CoreEvent::SurveyProgress {
@@ -583,6 +705,9 @@ pub fn run_survey_pass(
         stop_reason = SurveyStopReason::EdgeReachedOrUnsure;
     }
 
+    if guessed_steps > 0 {
+        partial = true;
+    }
     let measured_span_px = accumulated_span.max(0) as u32;
     let total_px = measured_span_px.saturating_add(crop_span);
     finish_survey(
@@ -600,4 +725,59 @@ pub fn run_survey_pass(
             scale_check,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Textured test frame: a deterministic pseudo-random grey pattern in 4 x 4 blocks.
+    fn textured(w: u32, h: u32, shift_x: u32) -> Frame {
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let bx = (x + shift_x) / 4;
+                let by = y / 4;
+                let v = (bx.wrapping_mul(2_654_435_761) ^ by.wrapping_mul(40_503)) >> 7;
+                let g = (v % 200) as u8 + 20;
+                let i = ((y * w + x) * 4) as usize;
+                px[i..i + 4].copy_from_slice(&[g, g, g, 255]);
+            }
+        }
+        Frame::new(Size::new(w, h), (w * 4) as usize, px).expect("frame")
+    }
+
+    /// Paints `count` solid squares of side `side` at fixed spots (a moving unit or a banner).
+    fn with_squares(frame: &Frame, count: u32, side: u32) -> Frame {
+        let size = frame.size();
+        let mut px = Vec::with_capacity((size.width * size.height * 4) as usize);
+        for y in 0..size.height {
+            px.extend_from_slice(&frame.row(y).expect("row")[..(size.width * 4) as usize]);
+        }
+        for k in 0..count {
+            let x0 = (k * 37) % (size.width - side);
+            let y0 = (k * 53) % (size.height - side);
+            for y in y0..y0 + side {
+                for x in x0..x0 + side {
+                    let i = ((y * size.width + x) * 4) as usize;
+                    px[i..i + 4].copy_from_slice(&[250, 0, 250, 255]);
+                }
+            }
+        }
+        Frame::new(size, (size.width * 4) as usize, px).expect("frame")
+    }
+
+    #[test]
+    fn edge_rule_ignores_a_few_moving_things_but_not_a_moved_map() {
+        let a = textured(200, 160, 0);
+        // ~6 % of the picture changes (a unit walking, a banner): still "the same picture".
+        let busy = with_squares(&a, 4, 22);
+        assert!(picture_unchanged(&a, &busy).expect("compare"));
+        // The map moved by 12 px: the picture changed.
+        let moved = textured(200, 160, 12);
+        assert!(!picture_unchanged(&a, &moved).expect("compare"));
+        // ~20 % changed: not the same picture.
+        let very_busy = with_squares(&a, 12, 22);
+        assert!(!picture_unchanged(&a, &very_busy).expect("compare"));
+    }
 }
