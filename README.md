@@ -54,6 +54,23 @@ $env:MAPSTITCH_RECORDINGS = "<folder_a>;<folder_b>"
 cargo test -p mapstitch-core --release -- --ignored --nocapture
 ```
 
+## Capture a map
+
+Pick the game window, calibrate the zoom level once, then press **Run — make the map** (D22):
+
+1. The app moves the map to its top-left corner (strokes until the picture stops changing).
+2. It sweeps row by row (right, down, left, down, ...) and keeps one keyframe per stroke; a row
+   ends, and the run ends at the bottom, where a stroke no longer changes the picture.
+3. Keyframes are rectified with the camera tilt (saved, or fitted from the first row and saved),
+   game banners that stay fixed on screen are masked out, and neighbour links are measured from
+   the images.
+4. The run writes `output/<date>_<level>/` (tiles + `manifest.json` after every row), stitches it,
+   and shows **Open in Chrome**. F9, moving the mouse, or the game losing focus stops it; the
+   pictures taken so far are still stitched.
+
+The survey below is optional (it only gives the "picture N of about M" estimate); its tools sit
+under **Advanced** on the main screen.
+
 ## Measure the map
 
 Before running a full capture, open **Measure map** from the game card (or Calibration) to run a survey for the calibrated zoom level (`L1` or `L2`):

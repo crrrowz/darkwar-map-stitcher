@@ -5,18 +5,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mapstitch_core::{
-    AppConfig, Calibration, CaptureSettings, CaptureSummary, Capturer, CoreEvent,
-    DEFAULT_SURVEY_OVERLAP, Error, EventSink, Frame, FrameSource, GridEstimate,
-    MAX_LIVE_PREVIEW_WIDTH, RecordOptions, Rect, SavedPerspective, Size, StillOptions,
-    StitchSummary, Stitcher, SurveyAxis, SurveyInvalidReason, SurveyPassOptions, SurveyRecord,
-    SurveyStopReason, WindowInfo, ZoomLevel, decode_bmp, encode_bmp, encode_preview,
-    encode_preview_max_width, fit_perspective_from_frames, record_frames, run_survey_pass,
+    AppConfig, Calibration, CoreEvent, DEFAULT_SURVEY_OVERLAP, Error, EventSink, Frame,
+    FrameSource, GridEstimate, MAX_LIVE_PREVIEW_WIDTH, RecordOptions, Rect, RunOptions,
+    SavedPerspective, Size, StillOptions, StitchSummary, Stitcher, SurveyAxis, SurveyInvalidReason,
+    SurveyPassOptions, SurveyRecord, SurveyStopReason, TileStore, WindowInfo, ZoomLevel,
+    decode_bmp, encode_bmp, encode_preview, encode_preview_max_width, estimate_grid,
+    fit_perspective_from_frames, record_frames, run_capture, run_survey_pass,
     validate_survey_for_window, wait_for_still,
 };
 use mapstitch_win::{
-    DiskTileStore, SafetyStopReason, SystemClock, ViewerConfig, ViewerLayer, WinFrameSource,
-    WinPointer, WinSafetyMonitor, decode_manifest_json, focus_window_once, install_viewer,
-    load_recording_frames, open_in_browser, resolve_recording_folder, validate_capture_id,
+    CaptureManifest, DiskTileStore, SafetyStopReason, SystemClock, ViewerConfig, ViewerLayer,
+    WinFrameSource, WinPointer, WinSafetyMonitor, decode_manifest_json, encode_manifest_json,
+    focus_window_once, install_viewer, load_recording_frames, open_in_browser,
+    resolve_recording_folder, validate_capture_id,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
@@ -855,23 +856,181 @@ pub fn stop_survey(state: State<'_, SurveyState>) -> CmdResult<()> {
     Ok(())
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StartCaptureInput {
-    #[expect(dead_code, reason = "adapters are built in phases 2–3")]
+#[tauri::command]
+pub fn start_capture(
+    app: AppHandle,
+    state: State<'_, SurveyState>,
     window_id: String,
-    settings: CaptureSettings,
+    level: ZoomLevel,
+) -> CmdResult<String> {
+    stop_preview_and_wait(&state.0)?;
+    {
+        let mut mgr = state
+            .0
+            .lock()
+            .map_err(|_| Error::Port("survey state lock poisoned".into()))?;
+        reap_finished_survey(&mut mgr);
+        if mgr.survey_stop.is_some() {
+            return Err(Error::Invalid("a survey or run is already running".into()).into());
+        }
+    }
+
+    let source = WinFrameSource::new(window_id.clone());
+    let client_size = source.client_size()?;
+    let window_title = mapstitch_win::window_title(&window_id)?;
+    let mut config = load_app_config(&app)?;
+    let cal = config
+        .calibration_for_test_frame(&window_title, level, client_size)
+        .ok_or_else(|| {
+            Error::Invalid(format!(
+                "no fitting {} calibration for window '{}'",
+                level_tag(level),
+                window_title
+            ))
+        })?;
+    let perspective = config
+        .find_perspective(level, Some(client_size))
+        .filter(|p| p.crop_size == cal.crop.size)
+        .map(|p| p.perspective);
+    // Progress "keyframe 12 / 30" from the survey when one fits (optional, D22).
+    let estimate = load_survey_record(&app, level)?
+        .filter(|s| s.window_title == window_title && s.client_size == client_size)
+        .and_then(|s| {
+            estimate_grid(
+                s.width_px?,
+                s.height_px?,
+                cal.crop,
+                DEFAULT_SURVEY_OVERLAP,
+                s.avg_stroke_ms(),
+            )
+            .ok()
+        })
+        .map(|g| g.keyframes);
+
+    let date = mapstitch_win::local_timestamp_compact();
+    let capture_id = format!("{date}_{}", level_tag(level));
+    validate_capture_id(&capture_id)?;
+    let capture_dir = paths::output_dir().join(&capture_id);
+    std::fs::create_dir_all(&capture_dir)
+        .map_err(|e| Error::Port(format!("create output folder failed: {e}")))?;
+
+    focus_window_once(&window_id)?;
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let safety = WinSafetyMonitor::start(&window_id, Arc::clone(&stop_flag))?;
+
+    let thread_stop = Arc::clone(&stop_flag);
+    let state_arc = Arc::clone(&state.0);
+    let id_for_thread = capture_id.clone();
+    let handle = std::thread::Builder::new()
+        .name("capture-runner".into())
+        .spawn(move || {
+            let capture_id = id_for_thread;
+            let mut frames = WinFrameSource::new(window_id.clone());
+            let safety_hook: Arc<dyn mapstitch_win::DragSafetyHook> = safety.clone();
+            let mut pointer = WinPointer::with_crop(window_id, cal.crop).with_safety(safety_hook);
+            let clock = SystemClock::new();
+            let sink = TauriEventSink(app.clone());
+            let mut store = DiskTileStore::new(capture_dir.clone());
+            let mut opts = RunOptions::new(cal.crop, level);
+            opts.perspective = perspective;
+            opts.estimate_keyframes = estimate;
+            let stop_check = || safety.check_reason().map(map_safety_reason);
+
+            let mut manifest_store = DiskTileStore::new(capture_dir.clone());
+            let manifest_date = date.clone();
+            let mut checkpoint = |m: &mapstitch_core::Manifest,
+                                  l: &[mapstitch_core::Link]|
+             -> mapstitch_core::Result<()> {
+                let doc = CaptureManifest {
+                    date: Some(manifest_date.clone()),
+                    manifest: m.clone(),
+                    links: l.to_vec(),
+                };
+                manifest_store.write_file("manifest.json", encode_manifest_json(&doc).as_bytes())
+            };
+
+            let res = run_capture(
+                &mut frames,
+                &mut pointer,
+                &mut store,
+                &clock,
+                &sink,
+                &stop_check,
+                &mut checkpoint,
+                &opts,
+            );
+            drop(safety);
+
+            match res {
+                Ok(run) => {
+                    if run.perspective_fitted
+                        && let Some(p) = run.perspective
+                    {
+                        let saved = SavedPerspective {
+                            level,
+                            client_size,
+                            crop_size: cal.crop.size,
+                            perspective: p,
+                            measured_at: date.clone(),
+                            recording_folder: format!("run {capture_id}"),
+                            rms_after_px: 0.0,
+                            max_after_px: 0.0,
+                        };
+                        if config.upsert_perspective(saved).is_ok()
+                            && let Err(e) = save_app_config(&app, &config)
+                        {
+                            eprintln!("failed to save fitted perspective: {e}");
+                        }
+                    }
+                    if run.keyframes > 0 {
+                        let event = match stitch_folder(capture_dir, &capture_id, &sink) {
+                            Ok(summary) => CoreEvent::MapReady {
+                                capture_id: capture_id.clone(),
+                                width: summary.width,
+                                height: summary.height,
+                                keyframes: run.keyframes,
+                                error: None,
+                            },
+                            Err(e) => CoreEvent::MapReady {
+                                capture_id: capture_id.clone(),
+                                width: 0,
+                                height: 0,
+                                keyframes: run.keyframes,
+                                error: Some(e.to_string()),
+                            },
+                        };
+                        sink.emit(event);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("capture run failed: {e}");
+                    sink.emit(CoreEvent::RunFinished {
+                        reason: SurveyStopReason::Error,
+                        complete: false,
+                        rows: 0,
+                        keyframes: 0,
+                    });
+                }
+            }
+
+            if let Ok(mut mgr) = state_arc.lock() {
+                mgr.survey_stop = None;
+            }
+        })
+        .map_err(|e| Error::Port(format!("spawn capture thread failed: {e}")))?;
+
+    let mut mgr = state
+        .0
+        .lock()
+        .map_err(|_| Error::Port("survey state lock poisoned".into()))?;
+    mgr.survey_stop = Some(thread_stop);
+    mgr.survey_join = Some(handle);
+    Ok(capture_id)
 }
 
 #[tauri::command]
-pub fn start_capture(input: StartCaptureInput) -> CmdResult<CaptureSummary> {
-    let _capturer = Capturer::new(input.settings)?;
-    Err(Error::NotImplemented("capture").into())
-}
-
-#[tauri::command]
-pub fn stop_capture() -> CmdResult<()> {
-    Err(Error::NotImplemented("stop capture").into())
+pub fn stop_capture(state: State<'_, SurveyState>) -> CmdResult<()> {
+    stop_survey(state)
 }
 
 #[tauri::command]
@@ -895,16 +1054,25 @@ fn stitch_sync(app: tauri::AppHandle, capture_id: String) -> CmdResult<StitchSum
         .into());
     }
 
+    let sink = TauriEventSink(app);
+    Ok(stitch_folder(capture_dir, &capture_id, &sink)?)
+}
+
+/// Stitches one capture folder (manifest.json + tiles) into the pyramid and installs the viewer.
+fn stitch_folder(
+    capture_dir: std::path::PathBuf,
+    capture_id: &str,
+    sink: &dyn EventSink,
+) -> mapstitch_core::Result<StitchSummary> {
     let mut store = DiskTileStore::new(capture_dir);
     let raw = store.read_file("manifest.json")?;
     let text = String::from_utf8(raw)
         .map_err(|e| Error::Invalid(format!("manifest.json is not UTF-8: {e}")))?;
     let doc = decode_manifest_json(&text)?;
 
-    let sink = TauriEventSink(app);
-    let report = Stitcher::new().stitch_detailed(&doc.manifest, &doc.links, &mut store, &sink)?;
+    let report = Stitcher::new().stitch_detailed(&doc.manifest, &doc.links, &mut store, sink)?;
 
-    let date = doc.date.unwrap_or(capture_id);
+    let date = doc.date.unwrap_or_else(|| capture_id.to_string());
     install_viewer(
         &mut store,
         &ViewerConfig {

@@ -4,7 +4,9 @@ use crate::error::{Error, Result};
 use crate::frame::Frame;
 use crate::geometry::Size;
 
-/// Encodes `frame` (BGRA, top-down) into a 24-bit bottom-up Windows BMP byte buffer.
+/// Encodes `frame` (BGRA, top-down) into a bottom-up Windows BMP byte buffer: 24-bit when every
+/// pixel is opaque, 32-bit with alpha when any pixel is transparent (rectified corners, masked
+/// game banners), so transparency survives the trip to disk.
 ///
 /// Source row padding bytes are never read or copied.
 pub fn encode_bmp(frame: &Frame) -> Vec<u8> {
@@ -15,7 +17,15 @@ pub fn encode_bmp(frame: &Frame) -> Vec<u8> {
     let size = frame.size();
     let w = size.width as usize;
     let h = size.height as usize;
-    let unpadded_row = w * 3;
+    let has_alpha = (0..size.height).any(|y| {
+        frame.row(y).expect("y < height")[..w * Frame::BYTES_PER_PIXEL]
+            .as_chunks::<{ Frame::BYTES_PER_PIXEL }>()
+            .0
+            .iter()
+            .any(|px| px[3] != 255)
+    });
+    let bytes_per_px = if has_alpha { 4 } else { 3 };
+    let unpadded_row = w * bytes_per_px;
     let row_stride = (unpadded_row + 3) & !3;
     let pad_bytes = row_stride - unpadded_row;
     let image_size = row_stride * h;
@@ -34,7 +44,7 @@ pub fn encode_bmp(frame: &Frame) -> Vec<u8> {
     out.extend_from_slice(&(size.width as i32).to_le_bytes());
     out.extend_from_slice(&(size.height as i32).to_le_bytes()); // positive = bottom-up
     out.extend_from_slice(&1u16.to_le_bytes()); // planes
-    out.extend_from_slice(&24u16.to_le_bytes()); // bits per pixel
+    out.extend_from_slice(&(bytes_per_px as u16 * 8).to_le_bytes()); // bits per pixel
     out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB (uncompressed)
     out.extend_from_slice(&(image_size as u32).to_le_bytes());
     out.extend_from_slice(&0i32.to_le_bytes()); // x pixels per meter
@@ -46,7 +56,7 @@ pub fn encode_bmp(frame: &Frame) -> Vec<u8> {
     for y in (0..size.height).rev() {
         let row = frame.row(y).expect("y < height");
         for px in row.as_chunks::<{ Frame::BYTES_PER_PIXEL }>().0 {
-            out.extend_from_slice(&px[..3]);
+            out.extend_from_slice(&px[..bytes_per_px]);
         }
         if pad_bytes > 0 {
             out.extend_from_slice(&row_pad[..pad_bytes]);
@@ -131,6 +141,19 @@ pub fn decode_bmp(bytes: &[u8]) -> Result<Frame> {
 mod tests {
     use super::*;
     use crate::geometry::Size;
+
+    #[test]
+    fn transparent_pixels_survive_encode_and_decode() {
+        let mut px = vec![200u8; 5 * 3 * 4];
+        px[3] = 0; // first pixel transparent
+        let frame = Frame::new(Size::new(5, 3), 5 * 4, px).unwrap();
+        let bmp = encode_bmp(&frame);
+        assert_eq!(u16_le(&bmp[28..30]), 32);
+        let back = decode_bmp(&bmp).unwrap();
+        assert_eq!(back.row(0).unwrap()[3], 0);
+        assert_eq!(back.row(0).unwrap()[7], 200);
+        assert_eq!(back.row(2).unwrap()[..4], [200, 200, 200, 200]);
+    }
 
     fn u16_le(bytes: &[u8]) -> u16 {
         u16::from_le_bytes([bytes[0], bytes[1]])

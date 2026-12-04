@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { CalibrationScreen } from "./features/calibration/CalibrationScreen";
+import { RunScreen } from "./features/run/RunScreen";
 import { SurveyScreen } from "./features/survey/SurveyScreen";
 import { WindowPicker } from "./features/window-picker/WindowPicker";
 import { formatCommandError } from "./lib/errors";
@@ -17,6 +18,10 @@ export function App() {
   const { t, lang, setLang } = useStrings();
   const [calibrating, setCalibrating] = useState<WindowInfo | null>(null);
   const [surveying, setSurveying] = useState<{
+    window: WindowInfo;
+    level: ZoomLevel;
+  } | null>(null);
+  const [running, setRunning] = useState<{
     window: WindowInfo;
     level: ZoomLevel;
   } | null>(null);
@@ -157,7 +162,13 @@ export function App() {
             </section>
           )}
 
-          {calibrating ? (
+          {running ? (
+            <RunScreen
+              windowInfo={running.window}
+              level={running.level}
+              onBack={() => setRunning(null)}
+            />
+          ) : calibrating ? (
             <CalibrationScreen
               windowInfo={calibrating}
               onBack={() => {
@@ -191,6 +202,7 @@ export function App() {
               onWindowSeen={handleWindowSeen}
               onCalibrate={setCalibrating}
               onSurvey={(win, lvl) => setSurveying({ window: win, level: lvl })}
+              onRun={(win, lvl) => setRunning({ window: win, level: lvl })}
             />
           )}
         </div>

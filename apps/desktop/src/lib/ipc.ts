@@ -76,17 +76,6 @@ export interface CaptureSettings {
   overlap: number;
 }
 
-export interface StartCaptureInput {
-  windowId: string;
-  settings: CaptureSettings;
-}
-
-export interface CaptureSummary {
-  captureId: string;
-  rows: number;
-  tiles: number;
-}
-
 export interface StitchSummary {
   width: number;
   height: number;
@@ -203,8 +192,9 @@ export const ipc = {
       level,
       clientSize,
     }),
-  startCapture: (input: StartCaptureInput) =>
-    platform.invoke<CaptureSummary>("start_capture", { input }),
+  /** Starts a full Run (D22); resolves with the output folder id (`output/<id>`). */
+  startCapture: (windowId: string, level: ZoomLevel) =>
+    platform.invoke<string>("start_capture", { windowId, level }),
   stopCapture: () => platform.invoke<void>("stop_capture"),
   startRecording: (windowId: string, level: ZoomLevel) =>
     platform.invoke<StartRecordingResult>("start_recording", {
@@ -295,6 +285,39 @@ export interface SurveyFinished {
   scaleStatus: ScaleStatus | null;
 }
 
+export type RunPhase = "toCorner" | "capturing" | "saving";
+
+export interface RunProgress {
+  kind: "run-progress";
+  phase: RunPhase;
+  row: number;
+  keyframes: number;
+  estimate: number | null;
+}
+
+export interface RunFinished {
+  kind: "run-finished";
+  reason: SurveyStopReason;
+  complete: boolean;
+  rows: number;
+  keyframes: number;
+}
+
+export interface MapReady {
+  kind: "map-ready";
+  captureId: string;
+  width: number;
+  height: number;
+  keyframes: number;
+  error: string | null;
+}
+
+export const onRunProgress = (h: (p: RunProgress) => void) =>
+  platform.listen("run-progress", h);
+export const onRunFinished = (h: (p: RunFinished) => void) =>
+  platform.listen("run-finished", h);
+export const onMapReady = (h: (p: MapReady) => void) =>
+  platform.listen("map-ready", h);
 export const onCaptureProgress = (h: (p: CaptureProgress) => void) =>
   platform.listen("capture-progress", h);
 export const onCaptureFinished = (h: (p: CaptureFinished) => void) =>

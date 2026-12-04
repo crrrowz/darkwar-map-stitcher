@@ -4,12 +4,17 @@ import {
   backendAvailable,
   ipc,
   isCommandError,
+  onMapReady,
   onRecordingFinished,
   onRecordingProgress,
+  onRunFinished,
+  onRunProgress,
   onSurveyFinished,
   onSurveyPreview,
   onSurveyProgress,
+  type MapReady,
   type RecordingFinished,
+  type RunFinished,
   type RecordingProgress,
   type SurveyFinished,
   type SurveyPreview,
@@ -193,12 +198,33 @@ describe("ipc on the mock platform", () => {
     offDone();
   });
 
-  it("rejects unbuilt commands with a not_implemented CommandError", async () => {
-    const error = await ipc.stopCapture().then(
-      () => null,
-      (e: unknown) => e,
-    );
-    expect(isCommandError(error) && error.code).toBe("not_implemented");
+  it("a Run reports progress, finishes and hands over the map folder", async () => {
+    vi.useFakeTimers();
+    const windows = await (async () => {
+      const p = ipc.listWindows();
+      await vi.advanceTimersByTimeAsync(350);
+      return p;
+    })();
+    const finished: RunFinished[] = [];
+    const ready: MapReady[] = [];
+    let progress = 0;
+    const offs = [
+      onRunProgress(() => {
+        progress += 1;
+      }),
+      onRunFinished((e) => finished.push(e)),
+      onMapReady((e) => ready.push(e)),
+    ];
+    const start = ipc.startCapture(windows[0].id, "L1");
+    await vi.advanceTimersByTimeAsync(350);
+    const captureId = await start;
+    await vi.advanceTimersByTimeAsync(250 * 20);
+    expect(progress).toBeGreaterThan(5);
+    expect(finished).toEqual([
+      expect.objectContaining({ reason: "edgeReached", complete: true }),
+    ]);
+    expect(ready[0]).toMatchObject({ captureId, error: null });
+    for (const off of offs) off();
   });
 
   it("fits and loads mock perspective per level and clientSize", async () => {
