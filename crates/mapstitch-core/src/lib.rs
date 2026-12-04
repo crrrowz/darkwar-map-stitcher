@@ -8,6 +8,7 @@ pub mod base64;
 pub mod bmp;
 pub mod calibration;
 pub mod capture;
+pub mod drag;
 pub mod error;
 pub mod frame;
 pub mod geometry;
@@ -28,6 +29,10 @@ pub use base64::encode_base64;
 pub use bmp::{decode_bmp, encode_bmp};
 pub use calibration::{AppConfig, Calibration, DEFAULT_GAME_PROCESS, SavedCalibration};
 pub use capture::{CaptureSummary, Capturer, Ports};
+pub use drag::{
+    DEFAULT_DRAG_MARGIN_PX, DEFAULT_DRAG_STEP_MS, DragStep, clamp_drag_inside_crop,
+    clamp_point_to_rect, generate_drag_steps, inner_crop_bounds, validate_drag_crop,
+};
 pub use error::{Error, Result};
 pub use frame::{Frame, GrayImage};
 pub use geometry::{Offset, Point, Rect, Size};

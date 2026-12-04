@@ -416,7 +416,7 @@ pub(crate) fn validated_live_hwnd(window_id: &str) -> Result<HWND> {
     Ok(hwnd)
 }
 
-fn hwnd_client_size(hwnd: HWND) -> Result<Size> {
+pub(crate) fn hwnd_client_size(hwnd: HWND) -> Result<Size> {
     let mut rect = RECT::default();
     // SAFETY: `hwnd` is a verified window handle.
     unsafe { GetClientRect(hwnd, &mut rect) }
