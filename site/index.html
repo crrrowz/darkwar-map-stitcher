@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Map Stitcher — Dark War Survival World Maps</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0f1218;
+        --panel: #171c26;
+        --border: #2b3344;
+        --text: #e6ebf5;
+        --muted: #98a4bc;
+        --accent: #4c8dff;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        overflow: hidden;
+      }
+
+      .app {
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+        height: 100%;
+      }
+
+      .topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding-block: 8px;
+        padding-inline: 14px;
+        background: var(--panel);
+        border-block-end: 1px solid var(--border);
+        font-size: 13px;
+        flex-wrap: wrap;
+      }
+
+      .meta {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        flex-wrap: wrap;
+      }
+
+      .title {
+        font-weight: 600;
+        letter-spacing: 0.01em;
+      }
+
+      .stat {
+        color: var(--muted);
+      }
+
+      .controls {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      .group {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+
+      button,
+      .repo-link {
+        appearance: none;
+        background: #222938;
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding-block: 5px;
+        padding-inline: 10px;
+        font-size: 12px;
+        cursor: pointer;
+        text-decoration: none;
+      }
+
+      button:hover:not(:disabled),
+      .repo-link:hover {
+        border-color: var(--accent);
+      }
+
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+
+      button[aria-pressed="true"] {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+        font-weight: 600;
+      }
+
+      #viewer {
+        flex: 1 1 auto;
+        width: 100%;
+        min-height: 0;
+        background: #090b10;
+        position: relative;
+      }
+
+      .empty-state {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        padding: 24px;
+        text-align: center;
+        color: var(--muted);
+      }
+
+      .empty-state h2 {
+        margin: 0;
+        color: var(--text);
+        font-size: 18px;
+      }
+
+      .empty-state code {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 4px;
+        padding-block: 2px;
+        padding-inline: 6px;
+        color: var(--text);
+      }
+
+      .footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding-block: 6px;
+        padding-inline: 14px;
+        background: var(--panel);
+        border-block-start: 1px solid var(--border);
+        color: var(--muted);
+        font-size: 12px;
+        flex-wrap: wrap;
+      }
+
+      .footer a {
+        color: var(--accent);
+        text-decoration: none;
+      }
+
+      .footer a:hover {
+        text-decoration: underline;
+      }
+
+      .error {
+        padding: 24px;
+        color: #ff8a8a;
+        font-family: monospace;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="meta">
+          <span class="title">Map Stitcher</span>
+          <span id="capture-date" class="stat">Captured: —</span>
+          <span id="tile-count" class="stat">Tiles: —</span>
+          <span id="map-dims" class="stat">Size: —</span>
+        </div>
+        <div class="controls">
+          <div id="layer-switch" class="group" role="tablist" aria-label="Map zoom levels">
+            <button id="tab-L1" type="button" role="tab" data-level="L1" aria-pressed="false">
+              L1 (World)
+            </button>
+            <button id="tab-L2" type="button" role="tab" data-level="L2" aria-pressed="false">
+              L2 (Loot)
+            </button>
+          </div>
+          <div class="group">
+            <button id="btn-zoom-in" type="button" title="Zoom in">+</button>
+            <button id="btn-zoom-out" type="button" title="Zoom out">-</button>
+            <button id="btn-fit" type="button">Fit</button>
+            <button id="btn-100" type="button">100%</button>
+          </div>
+          <a
+            class="repo-link"
+            href="https://github.com/crrrowz/darkwar-map-stitcher"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GitHub
+          </a>
+        </div>
+      </header>
+      <main id="viewer"></main>
+      <footer class="footer">
+        <span>Map images are screenshots of Dark War Survival, owned by its publisher.</span>
+        <span>
+          Generated with
+          <a
+            href="https://github.com/crrrowz/darkwar-map-stitcher"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Map Stitcher
+          </a>
+          (MIT) • Viewer: OpenSeadragon (BSD-3-Clause)
+        </span>
+      </footer>
+    </div>
+
+    <script src="openseadragon.min.js"></script>
+    <script src="site.js"></script>
+  </body>
+</html>

@@ -13,6 +13,9 @@ Thumbs.db
 # Map captures (large, may contain other players' names)
 /output/
 /recordings/
+# Never commit raw BMP keyframes inside the published site
+site/maps/**/*.bmp
+site/maps/*/tiles/
 # Rust
 /target/
 # Web UI
