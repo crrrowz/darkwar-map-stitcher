@@ -241,6 +241,50 @@ fn near_flat_reports_not_confident() {
 }
 
 #[test]
+fn mostly_flat_ground_with_ambiguous_sparse_features_is_not_confident() {
+    let world = SynthWorld::new(0xE0E0_9999, WORLD, WorldKind::NearFlat);
+    let mut prev_px = Vec::with_capacity(VIEW.width as usize * VIEW.height as usize * 4);
+    let base_prev = world.cut_view(ORIGIN_X, ORIGIN_Y, VIEW, 0);
+    for y in 0..VIEW.height {
+        prev_px.extend_from_slice(base_prev.row(y).unwrap());
+    }
+    let mut next_px = Vec::with_capacity(VIEW.width as usize * VIEW.height as usize * 4);
+    let base_next = world.cut_view(ORIGIN_X + 200, ORIGIN_Y, VIEW, 0);
+    for y in 0..VIEW.height {
+        next_px.extend_from_slice(base_next.row(y).unwrap());
+    }
+
+    // Stamp two identical 36x36 features in a flat region so two shifts produce competing peaks
+    // while > 90% of the overlap stays flat ground.
+    let stamp = |buf: &mut [u8], sx: usize, sy: usize| {
+        for dy in 0..36usize {
+            for dx in 0..36usize {
+                let off = ((sy + dy) * VIEW.width as usize + (sx + dx)) * 4;
+                let v = ((dx * 19 + dy * 31) & 0xFF) as u8;
+                buf[off] = v;
+                buf[off + 1] = 255u8.wrapping_sub(v);
+                buf[off + 2] = (dx as u8).wrapping_mul(7);
+                buf[off + 3] = 255;
+            }
+        }
+    };
+    stamp(&mut prev_px, 600, 380);
+    stamp(&mut prev_px, 740, 380);
+    stamp(&mut next_px, 400, 380);
+    stamp(&mut next_px, 540, 380);
+
+    let stride = VIEW.width as usize * 4;
+    let prev = Frame::new(VIEW, stride, prev_px).unwrap();
+    let next = Frame::new(VIEW, stride, next_px).unwrap();
+    let m = measure_offset(&prev, &next, Offset::new(160, 0), Size::new(400, 120))
+        .expect("mostly flat returns Ok");
+    assert!(
+        !m.confident,
+        "mostly flat / ambiguous peaks must be unconfident, got {m:?}"
+    );
+}
+
+#[test]
 fn thin_edge_false_peak_is_rejected_by_25_percent_min_overlap() {
     let world = SynthWorld::new(0x1234_5678, WORLD, WorldKind::Plain);
     let prev = world.cut_view(ORIGIN_X, ORIGIN_Y, VIEW, 32);

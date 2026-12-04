@@ -218,6 +218,7 @@ struct SetReport {
     step_confident: usize,
     long_total: usize,
     long_confident: usize,
+    confident_bad_rev: usize,
     worst_rev_err: i32,
     worst_chain_err: i32,
     failures: Vec<String>,
@@ -242,6 +243,7 @@ fn evaluate_set(
         step_confident: 0,
         long_total: 0,
         long_confident: 0,
+        confident_bad_rev: 0,
         worst_rev_err: 0,
         worst_chain_err: 0,
         failures: Vec::new(),
@@ -338,6 +340,9 @@ fn evaluate_set(
         report.step_total += 1;
         if fwd.confident {
             report.step_confident += 1;
+            if rev_err > 3 {
+                report.confident_bad_rev += 1;
+            }
         } else {
             report.failures.push(format!(
                 "{name} step {}->{}: not confident (score={:.4})",
@@ -436,6 +441,9 @@ fn evaluate_set(
             report.long_total += 1;
             if fwd.confident {
                 report.long_confident += 1;
+                if rev_err > 3 {
+                    report.confident_bad_rev += 1;
+                }
             } else {
                 report.failures.push(format!(
                     "{name} long {}->{}: not confident (score={:.4})",
@@ -496,6 +504,13 @@ fn real_recordings() {
         if mode == SetMode::PassTarget && !rep.failures.is_empty() {
             hard_failures.extend(rep.failures.clone());
         }
+        if (name == "20261204-153902_L2" || name == "hard_L2-top-edge") && rep.confident_bad_rev > 0
+        {
+            hard_failures.push(format!(
+                "{name}: {} pairs marked confident=true with reverse error > 3 px",
+                rep.confident_bad_rev
+            ));
+        }
         reports.push(rep);
     }
 
@@ -507,7 +522,7 @@ fn real_recordings() {
     println!("\n=== SUMMARY ===");
     for r in &reports {
         println!(
-            "{}: total={}, strict_still={}, keyframes={}, steps={}/{} conf, long={}/{} conf, worst_rev={} px, worst_chain={} px, failures={}, overlays={}",
+            "{}: total={}, strict_still={}, keyframes={}, steps={}/{} conf, long={}/{} conf, confident_bad_rev={}, worst_rev={} px, worst_chain={} px, failures={}, overlays={}",
             r.name,
             r.total_frames,
             r.strict_still_frames,
@@ -516,6 +531,7 @@ fn real_recordings() {
             r.step_total,
             r.long_confident,
             r.long_total,
+            r.confident_bad_rev,
             r.worst_rev_err,
             r.worst_chain_err,
             r.failures.len(),

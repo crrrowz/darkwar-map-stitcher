@@ -25,7 +25,7 @@ fn score_key(score: f64) -> i64 {
     if score.is_nan() {
         i64::MIN
     } else {
-        (score * 200.0).round() as i64
+        (score * 2000.0).round() as i64
     }
 }
 
@@ -127,6 +127,8 @@ pub fn measure_offset_with_min_overlap(
         let pair = RefinePair {
             p: &p_gray_clean,
             n: &n_gray_clean,
+            p_hp: None,
+            n_hp: None,
             p_gray: &p_gray_clean,
             n_gray: &n_gray_clean,
         };
@@ -156,6 +158,8 @@ pub fn measure_offset_with_min_overlap(
     );
     let p_edge1 = edge_energy_image(size, &p_hp_px);
     let n_edge1 = edge_energy_image(size, &n_hp_px);
+    let p_hp1 = GrayImage::new(size, p_hp_px)?;
+    let n_hp1 = GrayImage::new(size, n_hp_px)?;
     let p_coarse1 = GrayImage::new(size, p_gray_px)?;
     let n_coarse1 = GrayImage::new(size, n_gray_px)?;
 
@@ -225,17 +229,19 @@ pub fn measure_offset_with_min_overlap(
     } else {
         search_around_seeds(&s2, &seeds_for_2x, 3, b2, exp2, min_ov2)
     };
-    let best2 = top_distinct_peaks(&mut list2, 9, 4, Some(0.12));
+    let best2 = top_distinct_peaks(&mut list2, 9, 4, Some(0.22));
 
     // Stage 1x: refine around the winning 2x peak(s), clamped to allowed search bounds.
     let min_ov1 = min_overlap_pixels(size, min_overlap_fraction);
+    let pair = RefinePair {
+        p: &p_coarse1,
+        n: &n_coarse1,
+        p_hp: Some(&p_hp1),
+        n_hp: Some(&n_hp1),
+        p_gray: &p_gray_clean,
+        n_gray: &n_gray_clean,
+    };
     if best2.is_empty() {
-        let pair = RefinePair {
-            p: &p_coarse1,
-            n: &n_coarse1,
-            p_gray: &p_gray,
-            n_gray: &n_gray,
-        };
         return refine_full_res(
             &pair,
             expected,
@@ -246,15 +252,11 @@ pub fn measure_offset_with_min_overlap(
     }
 
     let seeds1: Vec<(i32, i32)> = best2.iter().map(|b| (b.dx * 2, b.dy * 2)).collect();
-    let radius = if seeds1.len() == 1 { 3 } else { 2 };
     refine_full_res_around_seeds(
-        &p_coarse1,
-        &n_coarse1,
-        &p_gray_clean,
-        &n_gray_clean,
+        &pair,
         expected,
         &seeds1,
-        radius,
+        3,
         (min_dx, max_dx, min_dy, max_dy),
         min_ov1,
     )
@@ -472,6 +474,8 @@ pub(crate) fn suppress_stationary_overlays(
 struct RefinePair<'a> {
     p: &'a GrayImage,
     n: &'a GrayImage,
+    p_hp: Option<&'a GrayImage>,
+    n_hp: Option<&'a GrayImage>,
     p_gray: &'a GrayImage,
     n_gray: &'a GrayImage,
 }
@@ -561,23 +565,11 @@ fn refine_full_res(
             coords.push((dx, dy));
         }
     }
-    evaluate_full_res_coords(
-        pair.p,
-        pair.n,
-        pair.p_gray,
-        pair.n_gray,
-        expected,
-        &coords,
-        Size::new(min_ov_w, min_ov_h),
-    )
+    evaluate_full_res_coords(pair, expected, &coords, Size::new(min_ov_w, min_ov_h), None)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn refine_full_res_around_seeds(
-    p: &GrayImage,
-    n: &GrayImage,
-    p_gray: &GrayImage,
-    n_gray: &GrayImage,
+    pair: &RefinePair<'_>,
     expected: Offset,
     seeds: &[(i32, i32)],
     radius: i32,
@@ -599,53 +591,141 @@ fn refine_full_res_around_seeds(
     }
     coords.sort_unstable();
     coords.dedup();
-    evaluate_full_res_coords(p, n, p_gray, n_gray, expected, &coords, min_ov)
+    evaluate_full_res_coords(pair, expected, &coords, min_ov, Some(bounds))
 }
 
 fn evaluate_full_res_coords(
-    p: &GrayImage,
-    n: &GrayImage,
-    p_gray: &GrayImage,
-    n_gray: &GrayImage,
+    pair: &RefinePair<'_>,
     expected: Offset,
     coords: &[(i32, i32)],
     min_ov: Size,
+    climb_bounds: Option<(i32, i32, i32, i32)>,
 ) -> Result<OffsetMatch> {
-    let w = p.size().width as i32;
-    let h = p.size().height as i32;
+    let w = pair.p.size().width as i32;
+    let h = pair.p.size().height as i32;
+    let mut evaluated: Vec<(Offset, f64, bool, i64)> = Vec::with_capacity(coords.len());
     let mut best: Option<(Offset, f64, bool, i64)> = None;
 
-    for &(dx, dy) in coords {
-        let Some(ov) = overlap_rect(w, h, dx, dy, min_ov.width as i32, min_ov.height as i32) else {
-            continue;
-        };
+    let eval_point = |dx: i32, dy: i32| -> Option<(Offset, f64, bool, i64)> {
+        let ov = overlap_rect(w, h, dx, dy, min_ov.width as i32, min_ov.height as i32)?;
         let (score, has_contrast) = if ov.w >= 64 && ov.h >= 64 {
-            trimmed_block_zncc(p, n, p_gray, n_gray, ov)
+            trimmed_block_zncc(pair.p, pair.n, pair.p_gray, pair.n_gray, ov)
         } else {
-            global_zncc_direct(p, n, ov)
+            global_zncc_direct(pair.p, pair.n, ov)
         };
+        Some((
+            Offset::new(dx, dy),
+            score,
+            has_contrast,
+            dist2(dx, dy, expected),
+        ))
+    };
 
-        let d2 = dist2(dx, dy, expected);
-        let sk = score_key(score);
-        let better = match best {
+    let is_better = |cand: &(Offset, f64, bool, i64), cur: &Option<(Offset, f64, bool, i64)>| {
+        let sk = score_key(cand.1);
+        match cur {
             None => true,
             Some((_, b_score, _, b_d2)) => {
-                let bk = score_key(b_score);
-                sk > bk || (sk == bk && d2 < b_d2)
+                let bk = score_key(*b_score);
+                sk > bk || (sk == bk && cand.3 < *b_d2)
             }
-        };
-        if better {
-            best = Some((Offset::new(dx, dy), score, has_contrast, d2));
+        }
+    };
+
+    for &(dx, dy) in coords {
+        if let Some(cand) = eval_point(dx, dy) {
+            evaluated.push(cand);
+            if is_better(&cand, &best) {
+                best = Some(cand);
+            }
+        }
+    }
+
+    if let Some((bx0, bx1, by0, by1)) = climb_bounds {
+        for _ in 0..8 {
+            let Some((cur_off, _, _, _)) = best else {
+                break;
+            };
+            let mut improved = false;
+            for ny in (cur_off.dy - 1).max(by0)..=(cur_off.dy + 1).min(by1) {
+                for nx in (cur_off.dx - 1).max(bx0)..=(cur_off.dx + 1).min(bx1) {
+                    let off = Offset::new(nx, ny);
+                    if evaluated.iter().any(|c| c.0 == off) {
+                        continue;
+                    }
+                    if let Some(cand) = eval_point(nx, ny) {
+                        evaluated.push(cand);
+                        if is_better(&cand, &best) {
+                            best = Some(cand);
+                            improved = true;
+                        }
+                    }
+                }
+            }
+            if !improved {
+                break;
+            }
         }
     }
 
     Ok(match best {
         Some((offset, score, has_contrast, _)) => {
+            let second_score = evaluated
+                .iter()
+                .filter(|(c_off, _, _, _)| {
+                    (c_off.dx - offset.dx).abs() > 8 || (c_off.dy - offset.dy).abs() > 8
+                })
+                .map(|(_, s, _, _)| *s)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let min_margin = if score < 0.72 { 0.12 } else { 0.08 };
+            let distinct_peak =
+                score >= 0.88 || second_score.is_infinite() || (score - second_score) >= min_margin;
+            let score_at = |dx: i32, dy: i32| {
+                evaluated
+                    .iter()
+                    .find(|(o, _, _, _)| o.dx == dx && o.dy == dy)
+                    .map(|(_, s, _, _)| *s)
+            };
+            let boundary_clipped = score < 0.88
+                && climb_bounds.is_some_and(|(bx0, bx1, by0, by1)| {
+                    (offset.dx == bx0
+                        && score_at(offset.dx + 1, offset.dy).is_some_and(|s| s < score - 1e-4))
+                        || (offset.dx == bx1
+                            && score_at(offset.dx - 1, offset.dy).is_some_and(|s| s < score - 1e-4))
+                        || (offset.dy == by0
+                            && score_at(offset.dx, offset.dy + 1).is_some_and(|s| s < score - 1e-4))
+                        || (offset.dy == by1
+                            && score_at(offset.dx, offset.dy - 1).is_some_and(|s| s < score - 1e-4))
+                });
+            let hp_aligned = match (pair.p_hp, pair.n_hp) {
+                (Some(php), Some(nhp)) if has_contrast && score < 0.85 => overlap_rect(
+                    w,
+                    h,
+                    offset.dx,
+                    offset.dy,
+                    min_ov.width as i32,
+                    min_ov.height as i32,
+                )
+                .is_some_and(|ov| {
+                    if ov.w >= 64 && ov.h >= 64 {
+                        let (hp_score, hp_ok) =
+                            trimmed_block_zncc(php, nhp, pair.p_gray, pair.n_gray, ov);
+                        hp_ok && hp_score >= 0.25
+                    } else {
+                        true
+                    }
+                }),
+                _ => true,
+            };
             let score_f32 = score.clamp(-1.0, 1.0) as f32;
             OffsetMatch {
                 offset,
                 score: score_f32,
-                confident: has_contrast && score_f32 >= MIN_CONFIDENT_SCORE,
+                confident: has_contrast
+                    && distinct_peak
+                    && !boundary_clipped
+                    && hp_aligned
+                    && score_f32 >= MIN_CONFIDENT_SCORE,
             }
         }
         None => OffsetMatch {
@@ -776,7 +856,8 @@ fn trimmed_block_zncc(
     let drop_low = (tile_count / 4).min(tile_count.saturating_sub(1));
     let kept = &valid[drop_low..];
     let avg = kept.iter().sum::<f64>() / kept.len() as f64;
-    let has_contrast = grayscale_textured >= 1 && hp_active >= (total_blocks / 6).max(2);
+    let has_contrast =
+        grayscale_textured >= (total_blocks / 6).max(2) && hp_active >= (total_blocks / 4).max(3);
     (avg, has_contrast)
 }
 
