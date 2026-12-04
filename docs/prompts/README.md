@@ -9,8 +9,8 @@ Finished cards are removed from this folder (they stay in git history).
 ## Order to the first full map
 
 ```
-now:        P1C (perspective rectify, seam rule, honest confidence)  ||  P3A (stream, drag, survey)
-            -> owner opens the real stitched strip (P1C) and measures L1 width + height (P3A)
+now:        owner checks the survey on the live game (F9 / focus / mouse stops, L1 width + height
+            twice within 1 %, zoom warning) and opens the real L2 strip in Chrome
 then:       P3B (full run from the survey, rectified keyframes, coverage, stitch) -> first L1 map
 then:       phase 5 (L2 at scale, L1/L2 layers), phase 6 (polish)
 ```
@@ -19,9 +19,7 @@ then:       phase 5 (L2 at scale, L1/L2 layers), phase 6 (polish)
 
 | ID  | Card | Phase | Status |
 |-----|------|-------|--------|
-| P1C | [Perspective rectification + nearest-centre seams + honest confidence](P1C-perspective-rectify.md) | 1 | ready to send; carries P1B-REV-1..3, P4A-REV-3; owns matching.rs |
-| P3A | [Live stream + mouse drag + stop safety + map survey](P3A-survey-stream.md) | 3a | ready to send (parallel with P1C; must not edit matching.rs); carries P2A-REV-3, P1B-REV-2 |
-| P3B | [Full run from the survey + keyframes + coverage + stitch](P3B-full-run.md) | 3b | waits for P3A + P1C and a good L1 survey |
+| P3B | [Full run from the survey + keyframes + coverage + stitch](P3B-full-run.md) | 3b | ready once the owner has a good L1 survey; carries P1C-REV-1 (no game banners in keyframes) |
 
 ## Planned (not written yet)
 
@@ -50,3 +48,5 @@ then:       phase 5 (L2 at scale, L1/L2 layers), phase 6 (polish)
 | P2B | Calibration box + still frames + game finder | 2026-12-04, merge `8737d3a` (owner checked crops and a cropped test frame on the live game) |
 | P4A | Stitch solver + tile pyramid + offline viewer | 2026-12-04, merge `8737d3a`; viewer canvas-drawer fix `19d4d85` |
 | P1B | Frame recorder + matcher on real recordings | stage A 2026-12-04 merge `ce19ea1`; stage B 2026-12-04 merge `4e9c15f` (main sets pass; lead found 10–25 px perspective doubling in the overlays -> P1C) |
+| P1C | Perspective rectification, nearest-centre seams, honest confidence | 2026-12-04, merge `b3262bc` (lead checked rectified overlays and the real L2 strip by eye: no doubling) |
+| P3A | Live stream, mouse drag with stop safety, map survey | 2026-12-04, merge `bd9b3c0` (conflicts with P1C resolved by the lead; after the merge: clippy 0 warnings, 119 Rust + 29 UI tests; owner's live checks pending) |
