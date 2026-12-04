@@ -36,9 +36,10 @@ Work only inside that worktree. Run `pnpm install` in apps/desktop of the worktr
 
 ## 0. Rules (fixed, read before anything else)
 1. Read in full, before any change: AGENTS.md, CLAUDE.md, docs/planning/plan.md (§2, §3, §5),
-   docs/planning/decisions.md (D3, D4, D8, D10, D14, D19, D20), docs/prompts/README.md, and the
-   design notes at the top of docs/prompts/P3A-survey-stream.md and P3B-full-run.md. If any rule
-   conflicts with this card, stop and ask the owner.
+   docs/planning/decisions.md (D3, D4, D8, D10, D14, D19, D20, D21), docs/prompts/README.md, and
+   the notes at the top of docs/prompts/P3B-full-run.md. The finished P3A card is in git history:
+   `git show bd9b3c0^2:docs/prompts/P3A-survey-stream.md`. If any rule conflicts with this card,
+   stop and ask the owner.
 2. BUILDS NEED THE OWNER'S OK, EVERY TIME ("may I build now?", wait for a clear yes; one yes = one
    batch; CARGO_BUILD_JOBS=4; one build at a time). Reading, editing, cargo fmt, pnpm need no OK.
 3. THE APP DRIVES THE REAL MOUSE. Never start a run or any drag yourself. Every run stops on F9,
