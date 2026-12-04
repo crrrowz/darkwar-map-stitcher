@@ -19,7 +19,7 @@ then:           phase 5 (L2 at scale, L1/L2 layers), phase 6 (polish)
 
 | ID  | Card | Phase | Status |
 |-----|------|-------|--------|
-| P1B | [Offset matcher on real frames of the game](P1B-matcher-real-frames.md) | 1 | waits for the owner's frame pairs; carries P1A-REV-1, P1A-REV-2, P4A-REV-1, P4A-REV-2 |
+| P1B | [Offset matcher on real frames of the game](P1B-matcher-real-frames.md) | 1 | waits for the owner's frame pairs; carries P1A-REV-1, P1A-REV-2, P2B-REV-1, P4A-REV-1, P4A-REV-2; owner captures the L2 set first |
 | P3A | [Automatic drag + snake path + edge detection + emergency stop](P3A-auto-drag-snake.md) | 3 | waits for P1B; carries P2A-REV-3 |
 
 ## Planned (not written yet)
