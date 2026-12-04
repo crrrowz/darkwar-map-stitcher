@@ -100,3 +100,9 @@ changed only by a new entry that names the one it replaces.
   perspective and the separate width / height buttons move to an "Advanced" fold (debug only).
   First part (edge rule, unsure matches keep going, optional saved perspective in the survey)
   landed in fix/survey-rectify; the rest is in P3B.
+  2026-12-05 fix/run-holes (after the first real map): Run strokes are 0.45 of the crop so every
+  spot is seen by two keyframes along a row; overlays are found after aligning each keyframe
+  with its neighbours (all witnesses disagree, or the block sits where most keyframes flag a
+  fixed screen overlay) and masked pixels stay as a last-resort fallback, never a hole; a
+  stroke that only nudges the map at an edge replaces the previous keyframe; link search is
+  +/- one frame so partial strokes are measured, not guessed.

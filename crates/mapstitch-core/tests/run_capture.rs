@@ -7,9 +7,9 @@ use std::collections::HashMap;
 
 use common::{SynthWorld, WorldKind};
 use mapstitch_core::{
-    Clock, CoreEvent, Drag, Error, EventSink, Frame, FrameSource, Link, Manifest, Perspective,
-    PointF, Pointer, Rect, Result, RunOptions, Size, Stitcher, SurveyStopReason, TileId, TileStore,
-    ZoomLevel, run_capture,
+    Clock, CoreEvent, Drag, Error, EventSink, Frame, FrameSource, Link, MASKED_ALPHA, Manifest,
+    Perspective, PointF, Pointer, Rect, Result, RunOptions, Size, Stitcher, SurveyStopReason,
+    TileId, TileStore, ZoomLevel, run_capture,
 };
 
 /// Real L1 calibration on the owner's PC.
@@ -25,11 +25,27 @@ struct TiltRig {
     max_cam: (f64, f64),
     clock_ms: Cell<u64>,
     drags: Cell<u32>,
-    banner: bool,
+    look: Look,
 }
 
+/// What the fake game shows besides the plain map.
+#[derive(Clone, Copy, Default)]
+struct Look {
+    /// A banner fixed on screen (like a game notice).
+    banner: bool,
+    /// Diagonal stripes and long horizontal lines on the ground (territories, borders): they
+    /// look the same after a sideways move, which fooled the first overlay detector.
+    stripes: bool,
+    /// The map stops a few pixels short of an edge and the next stroke nudges it the rest of
+    /// the way (as the real game does), giving a near-duplicate picture.
+    bounce: bool,
+}
+
+/// How far short of an edge the bouncing map stops.
+const BOUNCE_PX: f64 = 20.0;
+
 impl TiltRig {
-    fn new(world: SynthWorld, start: (f64, f64), banner: bool) -> Self {
+    fn new(world: SynthWorld, start: (f64, f64), look: Look) -> Self {
         let persp = Perspective::from_params(CROP.size, TILT_Y, 0.0, 0.0).expect("perspective");
         let (w, h) = (CROP.size.width as f64, CROP.size.height as f64);
         let c = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)]
@@ -49,7 +65,7 @@ impl TiltRig {
             max_cam,
             clock_ms: Cell::new(0),
             drags: Cell::new(0),
-            banner,
+            look,
         };
         rig.set_cam(start.0, start.1);
         rig
@@ -75,7 +91,7 @@ impl FrameSource for Frames<'_> {
             for x in 0..w {
                 let i = (y * w + x) * 4;
                 // A game banner: fixed on screen, striped like text.
-                if rig.banner && (300..340).contains(&y) && (200..600).contains(&x) {
+                if rig.look.banner && (300..340).contains(&y) && (200..600).contains(&x) {
                     let px = if (x / 3) % 2 == 0 {
                         BANNER
                     } else {
@@ -87,9 +103,17 @@ impl FrameSource for Frames<'_> {
                 let g = rig
                     .persp
                     .to_ground(PointF::new(x as f64 + 0.5, y as f64 + 0.5));
-                let px = rig
-                    .world
-                    .pixel((cx + g.x).floor() as i64, (cy + g.y).floor() as i64);
+                let (wx, wy) = ((cx + g.x).floor() as i64, (cy + g.y).floor() as i64);
+                let mut px = rig.world.pixel(wx, wy);
+                if rig.look.stripes {
+                    if wy.rem_euclid(97) < 3 {
+                        px = [30, 30, 30, 255];
+                    } else if (wx + wy).div_euclid(9).rem_euclid(2) == 0 {
+                        for c in &mut px[..3] {
+                            *c = (*c as u32 * 3 / 5) as u8;
+                        }
+                    }
+                }
                 out[i..i + 4].copy_from_slice(&px);
             }
         }
@@ -114,7 +138,20 @@ impl Pointer for Mouse<'_> {
         let a = rig.persp.to_ground(local(drag.from));
         let b = rig.persp.to_ground(local(drag.to));
         let (cx, cy) = rig.cam.get();
-        rig.set_cam(cx + (a.x - b.x), cy + (a.y - b.y));
+        let (mut nx, mut ny) = (cx + (a.x - b.x), cy + (a.y - b.y));
+        if rig.look.bounce {
+            let short = |from: f64, to: f64, lo: f64, hi: f64| {
+                let c = to.clamp(lo, hi);
+                if c != to && (c - from).abs() > BOUNCE_PX {
+                    c - BOUNCE_PX * (to - from).signum()
+                } else {
+                    c
+                }
+            };
+            nx = short(cx, nx, rig.min_cam.0, rig.max_cam.0);
+            ny = short(cy, ny, rig.min_cam.1, rig.max_cam.1);
+        }
+        rig.set_cam(nx, ny);
         rig.drags.set(rig.drags.get() + 1);
         rig.clock_ms
             .set(rig.clock_ms.get() + (drag.move_ms + drag.hold_ms) as u64);
@@ -172,11 +209,11 @@ struct Outcome {
     drags: u32,
 }
 
-fn run(world: Size, banner: bool, saved_tilt: bool, stop_after_drags: Option<u32>) -> Outcome {
+fn run(world: Size, look: Look, saved_tilt: bool, stop_after_drags: Option<u32>) -> Outcome {
     let rig = TiltRig::new(
         SynthWorld::new(31337, world, WorldKind::Plain),
         (world.width as f64 / 2.0, world.height as f64 / 2.0),
-        banner,
+        look,
     );
     let mut store = MemStore::default();
     let events = Events(RefCell::new(Vec::new()));
@@ -208,15 +245,19 @@ fn run(world: Size, banner: bool, saved_tilt: bool, stop_after_drags: Option<u32
     )
     .expect("run");
     println!(
-        "P3B-RUN world={}x{} banner={banner} saved_tilt={saved_tilt}: keyframes={} rows={} reason={:?} complete={} fitted={} guessed_links={} links={} drags={} sim_time={:.1} min",
+        "P3B-RUN world={}x{} banner={} stripes={} bounce={} saved_tilt={saved_tilt}: keyframes={} rows={} reason={:?} complete={} fitted={} guessed_links={} duplicates={} links={} drags={} sim_time={:.1} min",
         world.width,
         world.height,
+        look.banner,
+        look.stripes,
+        look.bounce,
         result.keyframes,
         result.rows,
         result.reason,
         result.complete,
         result.perspective_fitted,
         result.guessed_links,
+        result.duplicates,
         result.links.len(),
         rig.drags.get(),
         rig.clock_ms.get() as f64 / 60_000.0
@@ -232,7 +273,7 @@ fn run(world: Size, banner: bool, saved_tilt: bool, stop_after_drags: Option<u32
 #[test]
 fn run_covers_a_tilted_map_and_stitches_it_to_the_right_size() {
     let world = Size::new(3_000, 2_200);
-    let mut out = run(world, false, true, None);
+    let mut out = run(world, Look::default(), true, None);
     let r = &out.result;
     assert!(r.complete, "run must end by itself at the bottom edge");
     assert_eq!(r.reason, SurveyStopReason::EdgeReached);
@@ -270,7 +311,15 @@ fn run_covers_a_tilted_map_and_stitches_it_to_the_right_size() {
 #[test]
 fn banner_on_every_frame_is_not_in_the_stitched_map() {
     let world = Size::new(2_600, 1_500);
-    let mut out = run(world, true, true, None);
+    let mut out = run(
+        world,
+        Look {
+            banner: true,
+            ..Look::default()
+        },
+        true,
+        None,
+    );
     let r = &out.result;
     assert!(r.complete);
     Stitcher::new()
@@ -305,7 +354,7 @@ fn banner_on_every_frame_is_not_in_the_stitched_map() {
 
 #[test]
 fn run_without_saved_tilt_fits_it_from_the_first_row() {
-    let out = run(Size::new(3_000, 1_400), false, false, None);
+    let out = run(Size::new(3_000, 1_400), Look::default(), false, None);
     let r = &out.result;
     assert!(r.complete);
     assert!(r.perspective_fitted, "tilt must be fitted from row 0");
@@ -316,7 +365,7 @@ fn run_without_saved_tilt_fits_it_from_the_first_row() {
 
 #[test]
 fn stop_mid_run_keeps_a_clean_manifest() {
-    let out = run(Size::new(3_000, 2_200), false, true, Some(14));
+    let out = run(Size::new(3_000, 2_200), Look::default(), true, Some(14));
     let r = &out.result;
     assert!(!r.complete);
     assert_eq!(r.reason, SurveyStopReason::Hotkey);
@@ -331,4 +380,88 @@ fn stop_mid_run_keeps_a_clean_manifest() {
     for l in &r.links {
         assert!(out.store.tiles.contains_key(&l.a) && out.store.tiles.contains_key(&l.b));
     }
+}
+
+/// Stitches the run and checks the canvas matches the world and every seam is tight.
+fn stitch_and_check(out: &mut Outcome, world: Size) {
+    let r = &out.result;
+    let report = Stitcher::new()
+        .stitch_detailed(
+            &r.manifest,
+            &r.links,
+            &mut out.store,
+            &Events(RefCell::new(Vec::new())),
+        )
+        .expect("stitch");
+    let (w, h) = (report.summary.width as f64, report.summary.height as f64);
+    let ew = (w - world.width as f64).abs() / world.width as f64 * 100.0;
+    let eh = (h - world.height as f64).abs() / world.height as f64 * 100.0;
+    let max_res = report
+        .solve
+        .residuals
+        .iter()
+        .map(|r| r.residual_px)
+        .fold(0.0, f64::max);
+    println!(
+        "P3B-STITCH canvas={}x{} (err {ew:.2}% x {eh:.2}%), solve max residual={max_res:.2} px",
+        report.summary.width, report.summary.height
+    );
+    assert!(ew <= 1.0 && eh <= 1.0, "canvas size off: {w}x{h}");
+    assert!(max_res <= 2.0, "seam > 2 px");
+}
+
+#[test]
+fn stripes_and_borders_are_not_masked_as_overlays() {
+    let world = Size::new(2_600, 1_500);
+    let mut out = run(
+        world,
+        Look {
+            stripes: true,
+            ..Look::default()
+        },
+        true,
+        None,
+    );
+    assert!(out.result.complete);
+    assert_eq!(out.result.guessed_links, 0, "all links measured");
+    let (mut masked, mut total) = (0usize, 0usize);
+    for f in out.store.tiles.values() {
+        for y in 0..f.size().height {
+            let row = f.row(y).expect("row");
+            for px in row[..f.size().width as usize * 4].as_chunks::<4>().0 {
+                if px[3] != 0 {
+                    total += 1;
+                    masked += (px[3] == MASKED_ALPHA) as usize;
+                }
+            }
+        }
+    }
+    println!(
+        "P3B-STRIPES masked pixels {masked} of {total} ({:.3}%)",
+        masked as f64 * 100.0 / total as f64
+    );
+    assert!(
+        masked * 1000 <= total,
+        "map texture masked: {masked} of {total}"
+    );
+    stitch_and_check(&mut out, world);
+}
+
+#[test]
+fn edge_bounce_gives_no_duplicate_keyframe_and_no_guessed_link() {
+    let world = Size::new(3_000, 1_800);
+    let mut out = run(
+        world,
+        Look {
+            bounce: true,
+            ..Look::default()
+        },
+        true,
+        None,
+    );
+    let r = &out.result;
+    assert!(r.complete);
+    assert_eq!(r.guessed_links, 0, "all links measured");
+    assert!(r.duplicates >= 1, "the edge nudge must be dropped");
+    stitch_and_check(&mut out, world);
 }

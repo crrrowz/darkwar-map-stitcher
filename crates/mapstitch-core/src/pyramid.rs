@@ -330,6 +330,10 @@ fn downscale_2x_quad(
     Frame::new(Size::new(out_w, out_h), out_stride, out)
 }
 
+/// Added to the squared centre distance of a partly transparent source pixel, larger than any
+/// real squared distance, so such pixels lose to every opaque one.
+const FALLBACK_PENALTY: u64 = 1 << 50;
+
 fn compose_output_tile(
     out_rect: Rect,
     placed: &[(TileId, Rect)],
@@ -374,13 +378,21 @@ fn compose_output_tile(
                 }
                 let gx = ov.left() + rx;
                 let dx = (2 * gx as i64 + 1) - cx2;
-                let d2 = dy2 + (dx * dx) as u64;
+                // Partly transparent pixels (masked overlays) are a last resort: any opaque
+                // pixel from another keyframe wins, but they still beat an empty spot.
+                let penalty = if src_px[3] == 255 {
+                    0
+                } else {
+                    FALLBACK_PENALTY
+                };
+                let d2 = dy2 + (dx * dx) as u64 + penalty;
                 let idx = row_idx + dst_x0 + rx as usize;
                 // `<=` breaks exact center ties in favor of the newer tile.
                 if d2 <= best_d2[idx] {
                     best_d2[idx] = d2;
                     let dst_px_off = idx * Frame::BYTES_PER_PIXEL;
-                    pixels[dst_px_off..dst_px_off + Frame::BYTES_PER_PIXEL].copy_from_slice(src_px);
+                    pixels[dst_px_off..dst_px_off + 3].copy_from_slice(&src_px[..3]);
+                    pixels[dst_px_off + 3] = 255;
                 }
             }
         }
