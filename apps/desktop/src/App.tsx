@@ -1,9 +1,12 @@
+import { useState } from "react";
+import { CalibrationScreen } from "./features/calibration/CalibrationScreen";
 import { WindowPicker } from "./features/window-picker/WindowPicker";
-import { backendAvailable } from "./lib/ipc";
+import { backendAvailable, type WindowInfo } from "./lib/ipc";
 import { useStrings } from "./lib/i18n";
 
 export function App() {
   const { t, lang, setLang } = useStrings();
+  const [calibrating, setCalibrating] = useState<WindowInfo | null>(null);
 
   return (
     <div className="app">
@@ -19,7 +22,14 @@ export function App() {
       </header>
       {!backendAvailable() && <p className="mock-banner">{t("mockBanner")}</p>}
       <main className="content">
-        <WindowPicker />
+        {calibrating ? (
+          <CalibrationScreen
+            windowInfo={calibrating}
+            onBack={() => setCalibrating(null)}
+          />
+        ) : (
+          <WindowPicker onCalibrate={setCalibrating} />
+        )}
       </main>
     </div>
   );

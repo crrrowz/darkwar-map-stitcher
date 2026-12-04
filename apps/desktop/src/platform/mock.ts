@@ -28,6 +28,36 @@ export const MOCK_WINDOWS = [
   },
 ];
 
+function mockMapSvgDataUrl(
+  width: number,
+  height: number,
+  title: string,
+): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+  <defs>
+    <pattern id="grid" width="64" height="64" patternUnits="userSpaceOnUse">
+      <rect width="64" height="64" fill="#1e2b24"/>
+      <path d="M 64 0 L 0 0 0 64" fill="none" stroke="#2c3f34" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="${width}" height="${height}" fill="url(#grid)"/>
+  <rect x="140" y="220" width="260" height="220" fill="#233d4d" fill-opacity="0.45" stroke="#4ea8de" stroke-width="2" stroke-dasharray="8 4"/>
+  <circle cx="320" cy="460" r="18" fill="#c98a3c"/>
+  <circle cx="520" cy="540" r="22" fill="#8b5cf6"/>
+  <circle cx="420" cy="360" r="14" fill="#65a30d"/>
+  <rect x="0" y="0" width="${width}" height="48" fill="#0f1419" fill-opacity="0.88"/>
+  <text x="16" y="30" fill="#e8ecf1" font-size="18" font-family="sans-serif">${title} — #731</text>
+  <rect x="12" y="64" width="150" height="190" rx="8" fill="#121820" fill-opacity="0.82"/>
+  <text x="24" y="92" fill="#e0a23a" font-size="14" font-family="sans-serif">State 731</text>
+  <rect x="${width - 156}" y="60" width="144" height="144" rx="8" fill="#121820" fill-opacity="0.85" stroke="#475569"/>
+  <rect x="${width / 2 - 110}" y="${height - 46}" width="220" height="34" rx="6" fill="#121820" fill-opacity="0.88"/>
+  <text x="${width / 2 - 70}" y="${height - 24}" fill="#e8ecf1" font-size="15" font-family="sans-serif">#731 (512, 480)</text>
+  <rect x="${width - 120}" y="${height - 96}" width="104" height="80" rx="10" fill="#2b3340" fill-opacity="0.9"/>
+  <text x="${width - 98}" y="${height - 50}" fill="#e8ecf1" font-size="14" font-family="sans-serif">Shelter</text>
+</svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
 const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
   list_windows: () => MOCK_WINDOWS,
   save_test_frame: (args) => {
@@ -40,6 +70,23 @@ const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
       path: "output/debug/mock-20261204-120000.bmp",
       width: win.clientSize.width,
       height: win.clientSize.height,
+    };
+  },
+  capture_preview: (args) => {
+    const id = typeof args?.windowId === "string" ? args.windowId : "";
+    const win = MOCK_WINDOWS.find((w) => w.id === id);
+    if (!win) {
+      throw { code: "invalid", message: `mock: unknown window ${id}` };
+    }
+    const scale = Math.max(1, Math.ceil(win.clientSize.width / 1280));
+    const width = Math.floor(win.clientSize.width / scale);
+    const height = Math.floor(win.clientSize.height / scale);
+    return {
+      dataUrl: mockMapSvgDataUrl(width, height, win.title),
+      width,
+      height,
+      scale,
+      clientSize: win.clientSize,
     };
   },
 };

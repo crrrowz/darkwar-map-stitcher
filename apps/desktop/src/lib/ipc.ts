@@ -63,6 +63,14 @@ export interface TestFrameResult {
   height: number;
 }
 
+export interface PreviewResult {
+  dataUrl: string;
+  width: number;
+  height: number;
+  scale: number;
+  clientSize: Size;
+}
+
 /** Error every command rejects with. `code` is translated by the UI. */
 export interface CommandError {
   code: "not_implemented" | "invalid" | "port" | string;
@@ -81,6 +89,8 @@ export const ipc = {
   listWindows: () => platform.invoke<WindowInfo[]>("list_windows"),
   saveTestFrame: (windowId: string) =>
     platform.invoke<TestFrameResult>("save_test_frame", { windowId }),
+  capturePreview: (windowId: string) =>
+    platform.invoke<PreviewResult>("capture_preview", { windowId }),
   saveCalibration: (input: CalibrationInput) =>
     platform.invoke<void>("save_calibration", { input }),
   startCapture: (input: StartCaptureInput) =>
