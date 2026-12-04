@@ -395,3 +395,65 @@ fn real_l2_long_pair_fixture_within_1px() {
         rev.offset
     );
 }
+
+#[test]
+fn real_rectified_pair_aligns_at_top_center_and_bottom() {
+    use mapstitch_core::Perspective;
+
+    let raw_a = decode_bmp(include_bytes!("fixtures/rect_l2_a.bmp")).expect("decode rect_l2_a");
+    let raw_b = decode_bmp(include_bytes!("fixtures/rect_l2_b.bmp")).expect("decode rect_l2_b");
+
+    let full_persp = Perspective::from_params(Size::new(611, 862), 1.822514e-4, -3.097067e-7, 0.0)
+        .expect("valid L2 perspective");
+    let sub_persp = full_persp.for_subcrop(110, 100);
+    let rect_a = sub_persp.rectify(&raw_a).expect("rectify a");
+    let rect_b = sub_persp.rectify(&raw_b).expect("rectify b");
+
+    let whole = measure_offset(&rect_a, &rect_b, Offset::new(0, 130), Size::new(60, 80))
+        .expect("whole rectified match");
+    assert!(
+        whole.confident,
+        "whole rectified match must be confident: {whole:?}"
+    );
+
+    let slice_band = |frame: &Frame, y0: u32, h: u32| -> Frame {
+        let w = frame.size().width;
+        let stride = w as usize * Frame::BYTES_PER_PIXEL;
+        let mut px = Vec::with_capacity(stride * h as usize);
+        for y in y0..(y0 + h) {
+            px.extend_from_slice(&frame.row(y).expect("band row")[..stride]);
+        }
+        Frame::new(Size::new(w, h), stride, px).expect("band frame")
+    };
+
+    let band_h = 96u32;
+    let ov_h = rect_b
+        .size()
+        .height
+        .saturating_sub(whole.offset.dy.max(0) as u32);
+    assert!(ov_h >= band_h * 2 + 40, "unexpected small overlap {ov_h}");
+    let top_b_y = 0u32;
+    let mid_b_y = (ov_h - band_h) / 2;
+    let bot_b_y = ov_h - band_h;
+
+    for (label, by) in [("top", top_b_y), ("center", mid_b_y), ("bottom", bot_b_y)] {
+        let ay = (by as i32 + whole.offset.dy) as u32;
+        let ba = slice_band(&rect_a, ay, band_h);
+        let bb = slice_band(&rect_b, by, band_h);
+        let m = measure_offset(&ba, &bb, Offset::new(whole.offset.dx, 0), Size::new(40, 40))
+            .expect("band match");
+        assert!(
+            m.confident,
+            "{label} band not confident: {m:?} (whole={whole:?})"
+        );
+        let err_x = (m.offset.dx - whole.offset.dx).abs();
+        let err_y = m.offset.dy.abs();
+        assert!(
+            err_x <= 1 && err_y <= 1,
+            "{label} band drifted from whole {:?}: got {:?} (score={:.4})",
+            whole.offset,
+            m.offset,
+            m.score
+        );
+    }
+}
