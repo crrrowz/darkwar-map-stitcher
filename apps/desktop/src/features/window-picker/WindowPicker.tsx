@@ -41,6 +41,7 @@ interface WindowPickerProps {
   onTestLevelChange: (level: ZoomLevel) => void;
   onWindowSeen: (title: string) => void;
   onCalibrate: (window: WindowInfo) => void;
+  onSurvey: (window: WindowInfo, level: ZoomLevel) => void;
 }
 
 export function WindowPicker({
@@ -50,6 +51,7 @@ export function WindowPicker({
   onTestLevelChange,
   onWindowSeen,
   onCalibrate,
+  onSurvey,
 }: WindowPickerProps) {
   const { t } = useStrings();
   const [gameStatus, setGameStatus] = useState<GameStatus>({ kind: "offline" });
@@ -398,6 +400,13 @@ export function WindowPicker({
                 {t("recordFrames")}
               </button>
             )}
+            <button
+              type="button"
+              disabled={btnStates.continueDisabled}
+              onClick={() => activeWindow && onSurvey(activeWindow, testLevel)}
+            >
+              {t("surveyMap")}
+            </button>
             <button
               type="button"
               className="primary"

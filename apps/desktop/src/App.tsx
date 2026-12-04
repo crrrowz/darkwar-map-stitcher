@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { CalibrationScreen } from "./features/calibration/CalibrationScreen";
+import { SurveyScreen } from "./features/survey/SurveyScreen";
 import { WindowPicker } from "./features/window-picker/WindowPicker";
 import { formatCommandError } from "./lib/errors";
 import { useStrings } from "./lib/i18n";
@@ -15,6 +16,10 @@ const DEFAULT_PROCESS_NAME = "DarkWar.exe";
 export function App() {
   const { t, lang, setLang } = useStrings();
   const [calibrating, setCalibrating] = useState<WindowInfo | null>(null);
+  const [surveying, setSurveying] = useState<{
+    window: WindowInfo;
+    level: ZoomLevel;
+  } | null>(null);
   const [processName, setProcessName] = useState(DEFAULT_PROCESS_NAME);
   const [draftProcess, setDraftProcess] = useState(DEFAULT_PROCESS_NAME);
   const [testLevel, setTestLevel] = useState<ZoomLevel>("L2");
@@ -159,7 +164,23 @@ export function App() {
                 handleWindowSeen(calibrating.title);
                 setCalibrating(null);
               }}
+              onSurvey={(lvl) => {
+                const win = calibrating;
+                setCalibrating(null);
+                setSurveying({ window: win, level: lvl });
+              }}
               onWindowLost={() => setCalibrating(null)}
+            />
+          ) : surveying ? (
+            <SurveyScreen
+              windowInfo={surveying.window}
+              initialLevel={surveying.level}
+              onBack={() => setSurveying(null)}
+              onCalibrate={() => {
+                const win = surveying.window;
+                setSurveying(null);
+                setCalibrating(win);
+              }}
             />
           ) : (
             <WindowPicker
@@ -169,6 +190,7 @@ export function App() {
               onTestLevelChange={handleChangeTestLevel}
               onWindowSeen={handleWindowSeen}
               onCalibrate={setCalibrating}
+              onSurvey={(win, lvl) => setSurveying({ window: win, level: lvl })}
             />
           )}
         </div>

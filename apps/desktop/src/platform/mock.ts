@@ -70,6 +70,145 @@ interface MockRecordingSession {
 }
 let mockRecording: MockRecordingSession | null = null;
 
+interface MockSurveyRecord {
+  windowTitle: string;
+  level: "L1" | "L2";
+  clientSize: { width: number; height: number };
+  crop: {
+    origin: { x: number; y: number };
+    size: { width: number; height: number };
+  };
+  widthPx: number | null;
+  heightPx: number | null;
+  strokes: number;
+  widthStrokes: number;
+  heightStrokes: number;
+  widthDurationMs: number;
+  heightDurationMs: number;
+  widthPartial: boolean;
+  heightPartial: boolean;
+  referenceFrameFile: string | null;
+  date: string;
+}
+
+interface MockSurveyRun {
+  windowTitle: string;
+  level: "L1" | "L2";
+  clientSize: { width: number; height: number };
+  crop: {
+    origin: { x: number; y: number };
+    size: { width: number; height: number };
+  };
+  axis: "width" | "height";
+  strokes: number;
+  totalPx: number;
+  timer: ReturnType<typeof setInterval>;
+}
+
+let mockPreviewTimer: ReturnType<typeof setInterval> | null = null;
+let mockPreviewTick = 0;
+let mockSurveyRun: MockSurveyRun | null = null;
+const mockSurveys = new Map<string, MockSurveyRecord>();
+
+function mockCropPreviewDataUrl(
+  width: number,
+  height: number,
+  tick: number,
+): string {
+  const shift = (tick * 24) % 64;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+  <defs>
+    <pattern id="g" width="64" height="64" patternUnits="userSpaceOnUse" patternTransform="translate(${-shift} 0)">
+      <rect width="64" height="64" fill="#1e2b24"/>
+      <path d="M 64 0 L 0 0 0 64" fill="none" stroke="#2c3f34" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="${width}" height="${height}" fill="url(#g)"/>
+  <circle cx="${180 - shift}" cy="${Math.round(height * 0.45)}" r="16" fill="#c98a3c"/>
+  <circle cx="${310 - shift}" cy="${Math.round(height * 0.6)}" r="20" fill="#8b5cf6"/>
+  <rect x="14" y="14" width="120" height="24" rx="4" fill="#121820" fill-opacity="0.8"/>
+  <text x="22" y="31" fill="#e8ecf1" font-size="12" font-family="sans-serif">Live crop #${tick}</text>
+</svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+function stopMockSurveyPreview() {
+  if (mockPreviewTimer) {
+    clearInterval(mockPreviewTimer);
+    mockPreviewTimer = null;
+  }
+}
+
+function finishMockSurvey(
+  reason:
+    | "edgeReached"
+    | "edgeReachedOrUnsure"
+    | "zoomChanged"
+    | "stopped"
+    | "hotkey"
+    | "focusLost"
+    | "cursorMoved"
+    | "windowClosed"
+    | "error",
+) {
+  if (!mockSurveyRun) return;
+  const run = mockSurveyRun;
+  mockSurveyRun = null;
+  clearInterval(run.timer);
+
+  const partial = reason !== "edgeReached" && reason !== "zoomChanged";
+  const key = calKey(run.windowTitle, run.level);
+  const prev = mockSurveys.get(key);
+  const sameWindow =
+    prev &&
+    prev.clientSize.width === run.clientSize.width &&
+    prev.clientSize.height === run.clientSize.height;
+
+  const rec: MockSurveyRecord = sameWindow
+    ? { ...prev, crop: run.crop, date: "20261204-220000" }
+    : {
+        windowTitle: run.windowTitle,
+        level: run.level,
+        clientSize: run.clientSize,
+        crop: run.crop,
+        widthPx: null,
+        heightPx: null,
+        strokes: 0,
+        widthStrokes: 0,
+        heightStrokes: 0,
+        widthDurationMs: 0,
+        heightDurationMs: 0,
+        widthPartial: false,
+        heightPartial: false,
+        referenceFrameFile: `survey_${run.level}_ref.bmp`,
+        date: "20261204-220000",
+      };
+
+  if (run.axis === "width") {
+    rec.widthPx = run.totalPx;
+    rec.widthStrokes = run.strokes;
+    rec.widthDurationMs = run.strokes * 650;
+    rec.widthPartial = partial;
+  } else {
+    rec.heightPx = run.totalPx;
+    rec.heightStrokes = run.strokes;
+    rec.heightDurationMs = run.strokes * 650;
+    rec.heightPartial = partial;
+  }
+  rec.strokes = rec.widthStrokes + rec.heightStrokes;
+  mockSurveys.set(key, rec);
+
+  emitMockEvent("survey-finished", {
+    kind: "survey-finished",
+    axis: run.axis,
+    reason,
+    partial,
+    totalPx: run.totalPx,
+    strokes: run.strokes,
+    scaleStatus: reason === "zoomChanged" ? "zoomChanged" : "ok",
+  });
+}
+
 function emitMockEvent(event: string, payload: unknown) {
   const handlersForEvent = mockListeners.get(event);
   if (!handlersForEvent) return;
@@ -102,11 +241,18 @@ export function resetMockState() {
     clearInterval(mockRecording.timer);
     mockRecording = null;
   }
+  stopMockSurveyPreview();
+  if (mockSurveyRun) {
+    clearInterval(mockSurveyRun.timer);
+    mockSurveyRun = null;
+  }
+  mockPreviewTick = 0;
   mockListeners.clear();
   activeWindows = [...MOCK_WINDOWS];
   mockGameProcessName = "DarkWar.exe";
   mockTestFrameLevel = null;
   mockCalibrations.clear();
+  mockSurveys.clear();
 }
 
 const mockCalibrations = new Map<
@@ -288,6 +434,170 @@ const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
   },
   stop_recording: () => {
     finishMockRecording("stopped");
+    return undefined;
+  },
+  get_survey: (args) => {
+    const title = typeof args?.windowTitle === "string" ? args.windowTitle : "";
+    const level = typeof args?.level === "string" ? args.level : "";
+    const rec = mockSurveys.get(calKey(title, level));
+    if (!rec) return null;
+    const clientSize =
+      (args?.clientSize as { width: number; height: number } | undefined) ??
+      rec.clientSize;
+    const crop =
+      (args?.crop as
+        | {
+            origin: { x: number; y: number };
+            size: { width: number; height: number };
+          }
+        | undefined) ?? rec.crop;
+    const valid =
+      rec.clientSize.width === clientSize.width &&
+      rec.clientSize.height === clientSize.height;
+    if (!valid) {
+      return {
+        survey: rec,
+        valid: false,
+        invalidReason: "clientSizeChanged",
+        grid: null,
+      };
+    }
+    let grid = null;
+    if (rec.widthPx && rec.heightPx) {
+      const stepX = Math.max(1, Math.floor(crop.size.width * 0.65));
+      const stepY = Math.max(1, Math.floor(crop.size.height * 0.65));
+      const columns =
+        rec.widthPx <= crop.size.width
+          ? 1
+          : 1 + Math.ceil((rec.widthPx - crop.size.width) / stepX);
+      const rows =
+        rec.heightPx <= crop.size.height
+          ? 1
+          : 1 + Math.ceil((rec.heightPx - crop.size.height) / stepY);
+      const keyframes = columns * rows;
+      const totalStrokes = rec.widthStrokes + rec.heightStrokes;
+      const totalMs = rec.widthDurationMs + rec.heightDurationMs;
+      const avgStrokeMs =
+        totalStrokes > 0 && totalMs > 0 ? totalMs / totalStrokes : 1000;
+      const expectedMinutes = (keyframes * avgStrokeMs) / 60_000;
+      const stride = (crop.size.width * 3 + 3) & ~3;
+      const bmpBytes = 54 + stride * crop.size.height;
+      const estimatedMb =
+        (keyframes * bmpBytes + (rec.widthPx * rec.heightPx) / 5) /
+        (1024 * 1024);
+      grid = { columns, rows, keyframes, expectedMinutes, estimatedMb };
+    }
+    return {
+      survey: rec,
+      valid: true,
+      invalidReason: null,
+      grid,
+    };
+  },
+  start_survey_preview: (args) => {
+    stopMockSurveyPreview();
+    const id = typeof args?.windowId === "string" ? args.windowId : "";
+    const level: "L1" | "L2" = args?.level === "L1" ? "L1" : "L2";
+    const win = activeWindows.find((w) => w.id === id);
+    if (!win) {
+      throw { code: "invalid", message: `mock: unknown window ${id}` };
+    }
+    const cal = mockCalibrations.get(calKey(win.title, level));
+    const pw = Math.min(480, cal ? cal.crop.size.width : win.clientSize.width);
+    const ph = Math.min(
+      520,
+      cal ? cal.crop.size.height : win.clientSize.height,
+    );
+    mockPreviewTimer = setInterval(() => {
+      mockPreviewTick += 1;
+      emitMockEvent("survey-preview", {
+        kind: "survey-preview",
+        dataUrl: mockCropPreviewDataUrl(pw, ph, mockPreviewTick),
+        width: pw,
+        height: ph,
+      });
+    }, 200);
+    return undefined;
+  },
+  stop_survey_preview: () => {
+    stopMockSurveyPreview();
+    return undefined;
+  },
+  start_survey: (args) => {
+    if (mockSurveyRun) {
+      throw { code: "invalid", message: "survey pass is already running" };
+    }
+    stopMockSurveyPreview();
+    const id = typeof args?.windowId === "string" ? args.windowId : "";
+    const level: "L1" | "L2" = args?.level === "L1" ? "L1" : "L2";
+    const axis: "width" | "height" =
+      args?.axis === "height" ? "height" : "width";
+    const win = activeWindows.find((w) => w.id === id);
+    if (!win) {
+      throw { code: "invalid", message: `mock: unknown window ${id}` };
+    }
+    const cal = mockCalibrations.get(calKey(win.title, level));
+    const fits =
+      cal &&
+      cal.clientSize.width === win.clientSize.width &&
+      cal.clientSize.height === win.clientSize.height;
+    if (!fits) {
+      throw {
+        code: "invalid",
+        message: `no fitting ${level} calibration for ${win.title}`,
+      };
+    }
+    const cropAxis =
+      axis === "width" ? cal.crop.size.width : cal.crop.size.height;
+    const stepPx = Math.round(cropAxis * 0.55);
+    const targetPx = level === "L1" ? (axis === "width" ? 4500 : 3800) : 15000;
+    const maxStrokes = 5;
+    const pw = Math.min(480, cal.crop.size.width);
+    const ph = Math.min(520, cal.crop.size.height);
+
+    mockSurveyRun = {
+      windowTitle: win.title,
+      level,
+      clientSize: win.clientSize,
+      crop: cal.crop,
+      axis,
+      strokes: 0,
+      totalPx: cropAxis,
+      timer: setInterval(() => {
+        if (!mockSurveyRun) return;
+        mockSurveyRun.strokes += 1;
+        mockPreviewTick += 1;
+        emitMockEvent("survey-preview", {
+          kind: "survey-preview",
+          dataUrl: mockCropPreviewDataUrl(pw, ph, mockPreviewTick),
+          width: pw,
+          height: ph,
+        });
+        const remaining = targetPx - mockSurveyRun.totalPx;
+        const delta =
+          mockSurveyRun.strokes >= maxStrokes
+            ? Math.max(0, remaining)
+            : Math.min(stepPx, Math.max(0, remaining));
+        mockSurveyRun.totalPx += delta;
+        emitMockEvent("survey-progress", {
+          kind: "survey-progress",
+          axis: mockSurveyRun.axis,
+          phase: "measuring",
+          strokes: mockSurveyRun.strokes,
+          lastStepPx: delta,
+          totalPx: mockSurveyRun.totalPx,
+          confident: true,
+        });
+        if (mockSurveyRun.strokes >= maxStrokes) {
+          mockSurveyRun.totalPx = targetPx;
+          finishMockSurvey("edgeReached");
+        }
+      }, 300),
+    };
+    return undefined;
+  },
+  stop_survey: () => {
+    finishMockSurvey("stopped");
     return undefined;
   },
   stitch: (args) => {

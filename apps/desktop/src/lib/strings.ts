@@ -63,6 +63,55 @@ const en = {
   cropReadout: "Crop: x={x}, y={y}, {w} × {h} px",
   cropTooSmall: "Box must be at least 64 × 64 px.",
   previewMeta: "{title} — {w} × {h} px (preview {scale}×)",
+  surveyMap: "Measure map",
+  surveyTitle: "Measure the map",
+  surveyHint:
+    "Streams the calibrated crop and pans with the mouse to measure full width and height.",
+  surveyF9Hint:
+    "Press Stop or F9 at any time (also stops if the game loses focus or you move the mouse).",
+  measureWidth: "Measure width",
+  measureHeight: "Measure height",
+  stopSurvey: "Stop (F9)",
+  surveyStarting: "Starting pass…",
+  surveyNeedsCalibration:
+    "Calibrate {level} for the current window size before measuring.",
+  surveyGoCalibrate: "Open calibration",
+  surveyPreviewWaiting: "Starting live crop stream (~5 fps)…",
+  surveyLiveSeeking:
+    "Moving to start edge — {strokes} strokes (step {step} px)",
+  surveyLiveMeasuring:
+    "Measuring {axis} — step {step} px, total {total} px ({strokes} strokes)",
+  surveyAxisWidth: "width",
+  surveyAxisHeight: "height",
+  surveyDoneEdge: "Reached map edge — {total} px ({strokes} strokes).",
+  surveyDoneUnsure:
+    "Stopped at edge or unsure terrain — {total} px ({strokes} strokes).",
+  surveyDoneStopped: "Stopped — partial {total} px ({strokes} strokes).",
+  surveyDoneHotkey:
+    "Stopped by F9 hotkey — partial {total} px ({strokes} strokes).",
+  surveyDoneFocusLost:
+    "Stopped because the game window lost focus — partial {total} px ({strokes} strokes).",
+  surveyDoneCursorMoved:
+    "Stopped because the mouse was moved — partial {total} px ({strokes} strokes).",
+  surveyDoneWindowClosed: "Stopped because the game window closed.",
+  surveyDoneError:
+    "Pass stopped on error — partial {total} px ({strokes} strokes).",
+  surveyZoomWarn:
+    "Zoom changed compared to the survey reference frame! Restore the zoom level or re-measure.",
+  surveyInvalidWarn:
+    "Saved survey ({sw} × {sh}) is invalid because the game window size changed to {cw} × {ch}. Measure again.",
+  surveyResultTitle: "Survey result & run plan",
+  surveyDimensions: "Measured size: {w} × {h} px",
+  surveyPartialTag: "partial",
+  surveyPendingDim: "not measured",
+  surveyGridLine:
+    "Grid estimate (35% overlap): {cols} × {rows} = {keyframes} keyframes",
+  surveyEtaLine: "Estimated time: {minutes} min • Disk size: {mb} MB",
+  confirmInvalidateTitle: "Replace calibration and invalidate survey?",
+  confirmInvalidateBody:
+    "A {level} survey already exists for window size {sw} × {sh}. Saving calibration for {cw} × {ch} will mark that survey invalid.",
+  confirmInvalidateProceed: "Save anyway",
+  confirmInvalidateCancel: "Cancel",
   errNotImplemented: "This action is not built yet.",
   errInvalid: "Invalid window or capture region: {message}",
   errPort: "Capture failed: {message}",
@@ -132,6 +181,55 @@ const ar: Record<StringKey, string> = {
   cropReadout: "القص: x={x}، y={y}، {w} × {h} بكسل",
   cropTooSmall: "يجب أن يكون المربع 64 × 64 بكسل على الأقل.",
   previewMeta: "{title} — {w} × {h} بكسل (معاينة {scale}×)",
+  surveyMap: "قياس الخريطة",
+  surveyTitle: "قياس حجم الخريطة",
+  surveyHint:
+    "يبث منطقة القص مباشرة ويسحب الخريطة بالماوس لقياس العرض والارتفاع الكاملين.",
+  surveyF9Hint:
+    "اضغط إيقاف أو F9 بأي لحظة (ويتوقف تلقائياً إذا فقدت اللعبة التركيز أو حركت الماوس).",
+  measureWidth: "قياس العرض",
+  measureHeight: "قياس الارتفاع",
+  stopSurvey: "إيقاف (F9)",
+  surveyStarting: "جارٍ بدء القياس…",
+  surveyNeedsCalibration:
+    "قم بمعايرة {level} لحجم النافذة الحالي قبل بدء القياس.",
+  surveyGoCalibrate: "فتح المعايرة",
+  surveyPreviewWaiting: "جارٍ تشغيل البث المباشر (~5 إطارات/ث)…",
+  surveyLiveSeeking:
+    "التحرك نحو حافة البداية — {strokes} سحبة (خطوة {step} بكسل)",
+  surveyLiveMeasuring:
+    "جارٍ قياس {axis} — خطوة {step} بكسل، المجموع {total} بكسل ({strokes} سحبات)",
+  surveyAxisWidth: "العرض",
+  surveyAxisHeight: "الارتفاع",
+  surveyDoneEdge: "وصل إلى حافة الخريطة — {total} بكسل ({strokes} سحبة).",
+  surveyDoneUnsure:
+    "توقف عند الحافة أو منطقة غير واضحة — {total} بكسل ({strokes} سحبة).",
+  surveyDoneStopped: "تم الإيقاف — قياس جزئي {total} بكسل ({strokes} سحبة).",
+  surveyDoneHotkey: "توقف بمفتاح F9 — قياس جزئي {total} بكسل ({strokes} سحبة).",
+  surveyDoneFocusLost:
+    "توقف لأن نافذة اللعبة فقدت التركيز — قياس جزئي {total} بكسل ({strokes} سحبة).",
+  surveyDoneCursorMoved:
+    "توقف بسبب تحريك الماوس يدوياً — قياس جزئي {total} بكسل ({strokes} سحبة).",
+  surveyDoneWindowClosed: "توقف لأن نافذة اللعبة أُغلقت.",
+  surveyDoneError:
+    "توقف القياس بسبب خطأ — قياس جزئي {total} بكسل ({strokes} سحبة).",
+  surveyZoomWarn:
+    "تغير مستوى التكبير مقارنة بالإطار المرجعي! أعد التكبير الصحيح أو أعد القياس.",
+  surveyInvalidWarn:
+    "القياس المحفوظ ({sw} × {sh}) غير صالح لأن حجم نافذة اللعبة تغير إلى {cw} × {ch}. أعد القياس.",
+  surveyResultTitle: "نتيجة القياس وخطة الالتقاط",
+  surveyDimensions: "الحجم المقاس: {w} × {h} بكسل",
+  surveyPartialTag: "جزئي",
+  surveyPendingDim: "لم يُقَس بعد",
+  surveyGridLine:
+    "تقدير الشبكة (تداخل 35%): {cols} × {rows} = {keyframes} إطار مفتاحي",
+  surveyEtaLine:
+    "الوقت المتوقع: {minutes} دقيقة • الحجم على القرص: {mb} ميجابايت",
+  confirmInvalidateTitle: "حفظ المعايرة وإبطال القياس السابق؟",
+  confirmInvalidateBody:
+    "يوجد قياس {level} محفوظ لحجم نافذة {sw} × {sh}. حفظ المعايرة لحجم {cw} × {ch} سيجعل ذلك القياس غير صالح.",
+  confirmInvalidateProceed: "حفظ على كل حال",
+  confirmInvalidateCancel: "إلغاء",
   errNotImplemented: "هذا الإجراء غير جاهز بعد.",
   errInvalid: "نافذة أو منطقة التقاط غير صالحة: {message}",
   errPort: "فشل الالتقاط: {message}",

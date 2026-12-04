@@ -7,9 +7,11 @@ import {
   type Point,
   type PreviewResult,
   type Rect,
+  type SurveyStatus,
   type WindowInfo,
   type ZoomLevel,
 } from "../../lib/ipc";
+import { willCalibrationInvalidateSurvey } from "../survey/surveyState";
 import { clientRectToPreviewBox, dragBoxToClientRect } from "./cropMath";
 
 const MIN_CROP_SIDE = 64;
@@ -28,12 +30,14 @@ type SaveState =
 interface CalibrationScreenProps {
   windowInfo: WindowInfo;
   onBack: () => void;
+  onSurvey?: (level: ZoomLevel) => void;
   onWindowLost?: () => void;
 }
 
 export function CalibrationScreen({
   windowInfo,
   onBack,
+  onSurvey,
   onWindowLost,
 }: CalibrationScreenProps) {
   const { t } = useStrings();
@@ -43,6 +47,8 @@ export function CalibrationScreen({
   });
   const [crop, setCrop] = useState<Rect | null>(null);
   const [saveState, setSaveState] = useState<SaveState>({ state: "idle" });
+  const [invalidateConfirm, setInvalidateConfirm] =
+    useState<SurveyStatus | null>(null);
   const dragStartRef = useRef<Point | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
@@ -160,11 +166,8 @@ export function CalibrationScreen({
     crop.size.width >= MIN_CROP_SIDE &&
     crop.size.height >= MIN_CROP_SIDE;
 
-  function handleSave() {
-    if (!crop || !cropValid) return;
+  function commitSave(savedCrop: Rect, savedLevel: ZoomLevel) {
     setSaveState({ state: "saving" });
-    const savedCrop = crop;
-    const savedLevel = level;
     ipc
       .saveCalibration({
         windowId: windowInfo.id,
@@ -179,6 +182,28 @@ export function CalibrationScreen({
             crop: savedCrop,
           }),
         (error: unknown) => setSaveState({ state: "error", error }),
+      );
+  }
+
+  function handleSave() {
+    if (!crop || !cropValid) return;
+    const savedCrop = crop;
+    const savedLevel = level;
+    ipc
+      .getSurvey(windowInfo.title, savedLevel, windowInfo.clientSize, savedCrop)
+      .then(
+        (existing) => {
+          if (
+            willCalibrationInvalidateSurvey(existing, windowInfo.clientSize)
+          ) {
+            setInvalidateConfirm(existing);
+            return;
+          }
+          commitSave(savedCrop, savedLevel);
+        },
+        () => {
+          commitSave(savedCrop, savedLevel);
+        },
       );
   }
 
@@ -337,6 +362,11 @@ export function CalibrationScreen({
           <button type="button" onClick={onBack}>
             {t("back")}
           </button>
+          {onSurvey && (
+            <button type="button" onClick={() => onSurvey(level)}>
+              {t("surveyMap")}
+            </button>
+          )}
           <button
             type="button"
             className="primary"
@@ -347,6 +377,43 @@ export function CalibrationScreen({
           </button>
         </div>
       </footer>
+
+      {invalidateConfirm && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-invalidate-title"
+        >
+          <div className="modal-card">
+            <h2 id="confirm-invalidate-title">{t("confirmInvalidateTitle")}</h2>
+            <p className="muted">
+              {t("confirmInvalidateBody", {
+                level,
+                sw: invalidateConfirm.survey.clientSize.width,
+                sh: invalidateConfirm.survey.clientSize.height,
+                cw: windowInfo.clientSize.width,
+                ch: windowInfo.clientSize.height,
+              })}
+            </p>
+            <div className="foot-actions">
+              <button type="button" onClick={() => setInvalidateConfirm(null)}>
+                {t("confirmInvalidateCancel")}
+              </button>
+              <button
+                type="button"
+                className="danger"
+                onClick={() => {
+                  setInvalidateConfirm(null);
+                  if (crop) commitSave(crop, level);
+                }}
+              >
+                {t("confirmInvalidateProceed")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

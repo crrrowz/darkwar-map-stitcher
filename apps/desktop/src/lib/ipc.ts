@@ -88,6 +88,54 @@ export interface StartRecordingResult {
 export type RecordingStopReason =
   "stopped" | "capReached" | "windowClosed" | "error";
 
+export type SurveyAxis = "width" | "height";
+export type SurveyPhase = "seekingEdge" | "measuring";
+export type SurveyStopReason =
+  | "edgeReached"
+  | "edgeReachedOrUnsure"
+  | "zoomChanged"
+  | "stopped"
+  | "hotkey"
+  | "focusLost"
+  | "cursorMoved"
+  | "windowClosed"
+  | "error";
+export type ScaleStatus = "ok" | "zoomChanged" | "inconclusive";
+export type SurveyInvalidReason = "clientSizeChanged";
+
+export interface SurveyRecord {
+  windowTitle: string;
+  level: ZoomLevel;
+  clientSize: Size;
+  crop: Rect;
+  widthPx: number | null;
+  heightPx: number | null;
+  strokes: number;
+  widthStrokes: number;
+  heightStrokes: number;
+  widthDurationMs: number;
+  heightDurationMs: number;
+  widthPartial: boolean;
+  heightPartial: boolean;
+  referenceFrameFile: string | null;
+  date: string;
+}
+
+export interface GridEstimate {
+  columns: number;
+  rows: number;
+  keyframes: number;
+  expectedMinutes: number;
+  estimatedMb: number;
+}
+
+export interface SurveyStatus {
+  survey: SurveyRecord;
+  valid: boolean;
+  invalidReason: SurveyInvalidReason | null;
+  grid: GridEstimate | null;
+}
+
 export interface PreviewResult {
   dataUrl: string;
   width: number;
@@ -138,6 +186,24 @@ export const ipc = {
       level,
     }),
   stopRecording: () => platform.invoke<void>("stop_recording"),
+  getSurvey: (
+    windowTitle: string,
+    level: ZoomLevel,
+    clientSize?: Size,
+    crop?: Rect,
+  ) =>
+    platform.invoke<SurveyStatus | null>("get_survey", {
+      windowTitle,
+      level,
+      clientSize,
+      crop,
+    }),
+  startSurveyPreview: (windowId: string, level: ZoomLevel) =>
+    platform.invoke<void>("start_survey_preview", { windowId, level }),
+  stopSurveyPreview: () => platform.invoke<void>("stop_survey_preview"),
+  startSurvey: (windowId: string, level: ZoomLevel, axis: SurveyAxis) =>
+    platform.invoke<void>("start_survey", { windowId, level, axis }),
+  stopSurvey: () => platform.invoke<void>("stop_survey"),
   stitch: (captureId: string) =>
     platform.invoke<StitchSummary>("stitch", { captureId }),
   openOutput: (captureId: string) =>
@@ -176,6 +242,33 @@ export interface RecordingFinished {
   reason: RecordingStopReason;
 }
 
+export interface SurveyPreview {
+  kind: "survey-preview";
+  dataUrl: string;
+  width: number;
+  height: number;
+}
+
+export interface SurveyProgress {
+  kind: "survey-progress";
+  axis: SurveyAxis;
+  phase: SurveyPhase;
+  strokes: number;
+  lastStepPx: number;
+  totalPx: number;
+  confident: boolean;
+}
+
+export interface SurveyFinished {
+  kind: "survey-finished";
+  axis: SurveyAxis;
+  reason: SurveyStopReason;
+  partial: boolean;
+  totalPx: number;
+  strokes: number;
+  scaleStatus: ScaleStatus | null;
+}
+
 export const onCaptureProgress = (h: (p: CaptureProgress) => void) =>
   platform.listen("capture-progress", h);
 export const onCaptureFinished = (h: (p: CaptureFinished) => void) =>
@@ -186,6 +279,12 @@ export const onRecordingProgress = (h: (p: RecordingProgress) => void) =>
   platform.listen("recording-progress", h);
 export const onRecordingFinished = (h: (p: RecordingFinished) => void) =>
   platform.listen("recording-finished", h);
+export const onSurveyPreview = (h: (p: SurveyPreview) => void) =>
+  platform.listen("survey-preview", h);
+export const onSurveyProgress = (h: (p: SurveyProgress) => void) =>
+  platform.listen("survey-progress", h);
+export const onSurveyFinished = (h: (p: SurveyFinished) => void) =>
+  platform.listen("survey-finished", h);
 
 /** True when commands reach the real backend (false on mock data). */
 export const backendAvailable = () => platform.isAvailable();
