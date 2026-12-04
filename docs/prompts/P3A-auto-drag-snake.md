@@ -7,6 +7,19 @@ the app covers a whole L1 map unattended and stops at the edges). Heavy builds: 
 dependencies: none expected — extra `windows` features (input, hotkey) need the owner's OK and an
 update to D14. API change: start_capture / stop_capture become real; capture events flow.
 
+Owner idea (2026-12-04, to settle with the owner and fold into the items before sending):
+- Run works like a video: the app records a continuous stream of the crop (about 10–23 fps) with a
+  live preview on screen showing what is captured and processed.
+- The app moves the map with the mouse only: press, move, release, repeat. Columns first: drag
+  the map up again and again so the view goes down; then move one column sideways (left to right
+  or right to left) and continue.
+- The owner presses Stop when the end is reached (manual stop is the main end; the D10 automatic
+  edge check stays as a backup; F9 / focus / mouse-moved stops stay).
+- From the stream, the app tracks the offset frame to frame (small steps, easy to match) and keeps
+  one frame each time the view has moved about one frame (with the overlap), taken from a still
+  moment between strokes; only those keyframes go to the stitcher.
+- Builds on the P1B recorder (same 250 ms stream, made faster, plus the live preview).
+
 Reviewer notes carried in:
 - P2A-REV-3: `capture_wgc` (crates/mapstitch-win/src/capture.rs) builds a new D3D device and capture
   session for every frame; a run grabs hundreds of frames, so keep one session open per run.
