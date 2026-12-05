@@ -1,113 +1,139 @@
 # Map Stitcher
 
-A Windows desktop app that pans the world map of *Dark War Survival* (PC client)
-automatically, captures it, and stitches it into a deep-zoom map you open in
-Chrome. Viewing aid only: it reads pixels from the game window and drags the map
-— nothing else (see `docs/planning/decisions.md`, D3).
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#prerequisites)
+[![Live Maps](https://img.shields.io/badge/Live%20Maps-GitHub%20Pages-2ea44f.svg)](https://crrrowz.github.io/darkwar-map-stitcher/)
 
-Status: phase 1–2 (perspective rectification + Windows capture/calibration). Plan: [`docs/planning/plan.md`](docs/planning/plan.md).
-Rules for AI agents: [`AGENTS.md`](AGENTS.md).
+![Map Stitcher — Game window to stitched deep-zoom map](docs/assets/banner.png)
 
-Frames are perspective-rectified per zoom level before matching and DZI stitching (D21), with
-nearest-tile-centre seam composition and a fit action in the app's game card from recorded BMPs.
+**Map Stitcher** is an open-source Windows desktop app (Rust + Tauri 2 + React/TypeScript) that automatically pans the world map of *Dark War Survival* (PC client), captures clean frames, rectifies camera perspective tilt, and stitches them into a full-resolution **deep-zoom tile pyramid** viewable in Chrome or on the web.
 
-## Layout
+Browse the latest published maps live: **[https://crrrowz.github.io/darkwar-map-stitcher/](https://crrrowz.github.io/darkwar-map-stitcher/)**
 
+> **Viewing Aid Only ([D3](docs/planning/decisions.md)):** Map Stitcher reads pixels from the game window (via Windows Graphics Capture / `PrintWindow`) and drags the map with the mouse (`SendInput`). It **never** reads or patches game memory, intercepts network traffic, modifies game files, or performs any in-game action other than panning the map.
+>
+> **Notice:** Map images are screenshots of *Dark War Survival*, owned by its publisher.
+
+---
+
+## Features
+
+- **Two capture zoom levels ([D8](docs/planning/decisions.md)):**
+  - **L1 (World):** Zoomed all the way out — alliances, territories, villages, and landmarks.
+  - **L2 (Loot):** Zoomed to the loot view — resource nodes, bases, and state terrain.
+- **One-button Run workflow ([D22](docs/planning/decisions.md)):** Seeks the top-left border, sweeps row by row to measured edges, fits per-level camera perspective tilt automatically ([D21](docs/planning/decisions.md)), masks fixed HUD banners, solves global positions by least squares, and writes a streaming 256 px JPEG Deep Zoom Image (`DZI`) pyramid.
+- **Built-in safety stops:** Immediately stops and releases the mouse button on global **F9**, the **Stop** button, game window focus loss, or manual mouse movement (`> 30 px`).
+- **Offline & online deep-zoom viewer:** Uses bundled [OpenSeadragon 6.1.1](viewer/LICENSE-openseadragon.txt) (`BSD-3-Clause`) with `L1` / `L2` layer switching, 100 % native pixel zoom, and zero runtime external requests.
+- **Clean layered architecture ([D2](docs/planning/decisions.md), [D12](docs/planning/decisions.md)):** Pure Rust core (`mapstitch-core`) separated by ports from Windows adapters (`mapstitch-win`) and the Tauri + React UI (`apps/desktop`), with English and Arabic (`RTL`) support.
+
+---
+
+## Architecture Layout
+
+```text
+crates/
+  mapstitch-core/   Pure Rust core: geometry, ZNCC offset matching, perspective
+                    rectification, snake planner, global solver, DZI builder
+  mapstitch-win/    Windows adapters: WGC/PrintWindow capture, SendInput drag,
+                    F9/focus/cursor safety monitor, DiskTileStore
+apps/desktop/       Tauri 2 shell (src-tauri/) + React/TS UI (src/)
+viewer/             Offline OpenSeadragon 6.1.1 viewer template copied to outputs
+site/               Static map portal UI (deployed with latest pyramids on gh-pages)
+scripts/            PowerShell helpers (publish-map.ps1 -> orphan gh-pages + 3-day backups)
+docs/               Planning index, architecture decisions (D1–D26), assets
 ```
-crates/mapstitch-core   pure Rust core: geometry, settings, ports, Capturer/Stitcher
-crates/mapstitch-win    Windows adapters (capture, mouse drag, disk, clock)
-apps/desktop            Tauri 2 shell (src-tauri) + React/TypeScript UI (src)
-viewer/                 offline OpenSeadragon viewer template copied into outputs
-```
 
-## Open a map
+---
 
-Each stitched capture under `output/<capture_id>/` is self-contained (`index.html`,
-`openseadragon.min.js`, `viewer.js`, `viewer.json`, `viewer-config.js`, `map.dzi`,
-and `map_files/<level>/<col>_<row>.jpg`).
+## Prerequisites
 
-- From the app, `open_output({ captureId })` opens `output/<capture_id>/index.html`
-  in your default browser.
-- Directly, double-click `output/<capture_id>/index.html` or open its `file://` URL
-  in Chrome — it works offline with zero network requests, supports zooming to 100 %
-  native pixels, and shows a level switch when both `L1` and `L2` layers exist.
-- To generate a `6000 × 4000` synthetic test map in `output/synthetic-<date>/`:
+- **OS:** Windows 10 / 11 (x64)
+- **Rust:** stable toolchain (`rustup`, `cargo`, `clippy`, `rustfmt`)
+- **Node.js:** v20+ and **pnpm** (`corepack enable` or `npx pnpm@latest`)
+- **Tauri prerequisites:** Microsoft Edge WebView2 + Visual Studio C++ Build Tools (Desktop development with C++)
+
+---
+
+## Install & Build
 
 ```powershell
-cargo test -p mapstitch-win --release -- --ignored --nocapture
+# 1. Install frontend dependencies (from repo root)
+pnpm --dir apps/desktop install
+
+# 2. Preview the UI in a browser using mock data (no Rust build required)
+pnpm dev:web
+
+# 3. Run the desktop app in development mode
+$env:CARGO_BUILD_JOBS = "4"
+pnpm tauri dev
+
+# 4. Build the release Windows installer (NSIS)
+pnpm tauri build
 ```
 
-## Record frames
+---
 
-Use **Record frames** on the Window & Calibration screen to capture real test sequences
-from the game without driving the mouse:
+## How to Capture a Map
 
-1. Select the calibrated level (`L1` or `L2`) and make sure the game window is open.
-2. Click **Record frames**; the app saves an uncompressed BMP of the calibrated crop
-   region every `250 ms` into `recordings/<timestamp>_<level>/` (`git`-ignored).
-3. Pan the game map by hand while recording, then click **Stop** (recording also stops
-   automatically after `300` frames or if the game window closes).
-4. To test the core offset matcher against recorded folders on disk:
+1. Open *Dark War Survival* (`DarkWar.exe`) on Windows and open the world map.
+2. Set the game zoom to **L1** (fully zoomed out) or **L2** (farthest step showing loot/resources, [D20](docs/planning/decisions.md)), and collapse any optional side panels.
+3. Launch **Map Stitcher**, confirm the game window is detected as online, and select **L1** or **L2**.
+4. **Calibrate** once per window size and level by drawing the crop box over the clean map area (excluding HUD/chat/minimap).
+5. Click **Run — make the map**. Do not move the mouse during capture; press **F9** (or move the mouse / switch windows) at any time to stop safely.
+6. When stitching finishes, click **Open in Chrome** to explore `output/<date>_<level>/index.html`.
+
+---
+
+## How to Publish Maps to GitHub Pages
+
+Published maps live on a **single-commit orphan `gh-pages` branch** (never on `main`), keeping repository history small ([D27](docs/planning/decisions.md)). After capturing an `L1` and/or `L2` map under `output/<capture_id>/`, run:
 
 ```powershell
-$env:MAPSTITCH_RECORDINGS = "<folder_a>;<folder_b>"
-cargo test -p mapstitch-core --release -- --ignored --nocapture
+.\scripts\publish-map.ps1 -OutputDir "output\20261205-010000_L1" -WhatIf   # preview first
+.\scripts\publish-map.ps1 -OutputDir "output\20261205-010000_L1"
+.\scripts\publish-map.ps1 -OutputDir "output\20261205-013000_L2"
+git push -f origin gh-pages
 ```
 
-## Capture a map
+Each publish:
+- Moves the previous map of that level from `gh-pages` into local `backups\maps\<level>\<old_capture_id>\` (git-ignored) and automatically deletes backups older than 3 days (`-KeepDays 3`).
+- Copies only `map.dzi`, `viewer.json`, and compressed JPEG pyramid tiles (`map_files/**/*.jpg` — no BMP keyframes), preserves other published levels, and updates `maps/index.json`.
+- Rebuilds `gh-pages` from scratch as one orphan commit so GitHub Pages (**Deploy from branch `gh-pages` / `(root)`**) serves the latest maps without growing git history.
 
-Pick the game window, calibrate the zoom level once, then press **Run — make the map** (D22):
+---
 
-1. The app moves the map to its top-left corner (strokes until the picture stops changing).
-2. It sweeps row by row (right, down, left, down, ...) and keeps one keyframe per stroke; a row
-   ends, and the run ends at the bottom, where a stroke no longer changes the picture.
-3. Keyframes are rectified with the camera tilt (saved, or fitted from the first row and saved),
-   game banners that stay fixed on screen are masked out, and neighbour links are measured from
-   the images.
-4. The run writes `output/<date>_<level>/` (tiles + `manifest.json` after every row), stitches it,
-   and shows **Open in Chrome**. F9, moving the mouse, or the game losing focus stops it; the
-   pictures taken so far are still stitched.
-
-The survey below is optional (it only gives the "picture N of about M" estimate); its tools sit
-under **Advanced** on the main screen.
-
-## Measure the map
-
-Before running a full capture, open **Measure map** from the game card (or Calibration) to run a survey for the calibrated zoom level (`L1` or `L2`):
-
-1. The Survey screen streams a downscaled live preview (~5 fps) of the calibrated crop over one persistent WGC session.
-2. Click **Measure width** (and then **Measure height**) to seek the start edge, capture a reference frame, and drag across the map using `SendInput` clamped inside the crop margin while tracking frame-to-frame offsets.
-3. Any run stops immediately and releases the mouse button on **Stop**, global **F9**, game window focus loss, manual mouse movement (> 30 px), zoom change, or an edge / unconfident step.
-4. Results (`survey_<level>.json` + `survey_<level>_ref.bmp` in the app config directory) feed the 35 %-overlap grid estimate (`columns × rows`, keyframes, expected minutes, disk MB). Re-calibrating the crop on the same window client size reuses the survey; changing client size invalidates it with a confirmation warning.
-5. To benchmark 100 consecutive WGC grabs on the live `DarkWar.exe` window (read-only pixels, no mouse input):
+## Checks & Guard Tests
 
 ```powershell
-cargo test -p mapstitch-win --release --test wgc_stream_bench -- --ignored --nocapture
-```
-
-## Run
-
-Needs Rust (stable), Node 20+ and pnpm (`npx pnpm@latest` works too).
-
-```powershell
-pnpm --dir apps/desktop install   # once
-pnpm dev:web      # UI only, in the browser, on mock data: http://localhost:1420
-pnpm tauri dev    # the desktop app (compiles Rust)
-```
-
-These work from the repo root (the root `package.json` forwards them to `apps/desktop`) or
-from inside `apps/desktop`.
-
-## Checks
-
-```powershell
+$env:CARGO_BUILD_JOBS = "4"
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cd apps/desktop; pnpm lint; pnpm test; pnpm build
+pnpm --dir apps/desktop lint
+pnpm --dir apps/desktop test
+pnpm --dir apps/desktop build
 ```
 
-Guard tests keep the boundaries: `crates/mapstitch-core/tests/purity_guard.rs`
-(core has no OS / file / network / clock access) and `apps/desktop/src/guards.test.ts`
-(`@tauri-apps` only in `src/platform/`, backend calls only through `src/lib/ipc.ts`,
-RTL-safe layout, English/Arabic strings in sync, per-monitor DPI manifest).
+Boundary tests automatically enforce the architecture:
+- `crates/mapstitch-core/tests/purity_guard.rs` — ensures `mapstitch-core` has zero OS, filesystem, network, or real-clock imports.
+- `apps/desktop/src/guards.test.ts` — ensures `@tauri-apps/*` stays in `src/platform/`, commands go through `src/lib/ipc.ts`, CSS uses logical RTL-safe properties, EN/AR strings match, and Per-Monitor DPI v2 is configured.
+
+---
+
+## Roadmap
+
+See [`docs/planning/README.md`](docs/planning/README.md) for the phase checklist and [`docs/planning/plan.md`](docs/planning/plan.md) for full details:
+
+- [x] **Phases 0–4:** Pure core, Windows capture/input/safety, perspective rectification, one-button Run, global solver, DZI pyramid & offline OpenSeadragon viewer
+- [ ] **Phase 5:** Full-scale L2 capture & unified multi-level publishing workflow
+- [ ] **Phase 6:** Resume after interruption, single-PNG export, user-folder release output (`Documents`/`Pictures`), Arabic UI polish
+
+---
+
+## Contributing & License
+
+Contributions are welcome! Please read [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) before opening a pull request.
+
+- **Code License:** [MIT](LICENSE)
+- **Bundled Viewer:** [OpenSeadragon 6.1.1](viewer/LICENSE-openseadragon.txt) (`BSD-3-Clause`)
+- **Game Assets:** Map images are screenshots of *Dark War Survival*, owned by its publisher ([D25](docs/planning/decisions.md)).

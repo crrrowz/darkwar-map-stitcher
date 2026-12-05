@@ -5,7 +5,9 @@ members = ["crates/mapstitch-core", "crates/mapstitch-win", "apps/desktop/src-ta
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "UNLICENSED"
+license = "MIT"
+repository = "https://github.com/crrrowz/darkwar-map-stitcher"
+homepage = "https://crrrowz.github.io/darkwar-map-stitcher/"
 publish = false
 
 [workspace.dependencies]

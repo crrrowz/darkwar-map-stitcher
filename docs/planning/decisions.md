@@ -106,3 +106,24 @@ changed only by a new entry that names the one it replaces.
   fixed screen overlay) and masked pixels stay as a last-resort fallback, never a hole; a
   stroke that only nudges the map at an edge replaces the previous keyframe; link search is
   +/- one frame so partial strokes are measured, not guessed.
+- **D23 — 2026-12-05 — License the project under MIT (owner).** Add a root `LICENSE` (MIT) and
+  update workspace crate metadata (`Cargo.toml`, `package.json`, `apps/desktop/package.json`) from
+  `UNLICENSED` to `MIT`.
+- **D24 — 2026-12-05 — Publish maps as-is without blurring player or alliance labels (owner).**
+  `scripts/publish-map.ps1` copies JPEG deep-zoom pyramid tiles directly to `site/maps/<level>/`
+  without modifying in-game name labels.
+- **D25 — 2026-12-05 — Include game publisher screenshot attribution notice (owner).** Both
+  `README.md` and the public maps site (`site/index.html`) include the notice: *"Map images are
+  screenshots of Dark War Survival, owned by its publisher."*
+- **D26 — 2026-12-05 — Public GitHub repository `crrrowz/darkwar-map-stitcher` and GitHub Pages
+  site (owner).** Publish this repository as `https://github.com/crrrowz/darkwar-map-stitcher` and
+  host the latest L1 and L2 maps on GitHub Pages at
+  `https://crrrowz.github.io/darkwar-map-stitcher/`.
+- **D27 — 2026-12-05 — Publish only the latest map per level on an orphan `gh-pages` branch, with
+  3-day local backups (owner; updates D24/D26).** Maps are never committed to `main`
+  (`site/maps/*/` and `/backups/` are git-ignored; `main` keeps only `site/` UI and an empty
+  `site/maps/index.json`). Each `scripts/publish-map.ps1` run moves the previously published map of
+  that level into local `backups\maps\<level>\<old_capture_id>\`, prunes backups older than 3 days,
+  and rebuilds `gh-pages` as a single orphan commit (site files + latest map of each level, JPEG
+  tiles + `.dzi` + `viewer.json` only). GitHub Pages deploys directly from branch `gh-pages` (`/`
+  root) instead of a `main` workflow so pushing code never overwrites published maps.
