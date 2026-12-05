@@ -8,7 +8,7 @@ Website: https://crrrowz.github.io/darkwar-map-stitcher/
 ## 1. Start the app
 
 ```powershell
-cd apps/desktop
+$env:CARGO_BUILD_JOBS = "4"
 pnpm tauri dev
 ```
 
