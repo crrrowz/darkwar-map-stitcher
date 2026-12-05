@@ -61,7 +61,7 @@ pub use recorder::{
 };
 pub use run::{
     GUESSED_LINK_SCORE, MASKED_ALPHA, RUN_STROKE_FRACTION, RunOptions, RunPhase, RunResult,
-    run_capture,
+    RunState, continue_capture, rebuild_run_state_from_manifest, run_capture, verify_resume_view,
 };
 pub use scale::{ScaleCheck, ScaleStatus, check_scale};
 pub use settings::{CaptureSettings, ZoomLevel};

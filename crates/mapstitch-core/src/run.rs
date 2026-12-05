@@ -8,6 +8,8 @@
 //! Memory: only the current row's raw keyframes are held; earlier rows are read back from the
 //! [`TileStore`] when the next row links to them.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::drag::{DEFAULT_DRAG_MARGIN_PX, inner_crop_bounds};
@@ -19,6 +21,7 @@ use crate::matching::{DEFAULT_MIN_OVERLAP_FRACTION, measure_offset_with_min_over
 use crate::perspective::{Perspective, PointF, fit_perspective_from_frames};
 use crate::ports::{Clock, CoreEvent, Drag, EventSink, FrameSource, Pointer, TileId, TileStore};
 use crate::settings::ZoomLevel;
+use crate::solver::solve_positions;
 use crate::still::{StillOptions, frame_difference};
 use crate::survey::{
     DEFAULT_EDGE_UNCHANGED_THRESHOLD, DEFAULT_PREVIEW_INTERVAL_MS, DEFAULT_SURVEY_HOLD_MS,
@@ -35,6 +38,47 @@ pub const GUESSED_LINK_SCORE: f32 = 0.02;
 pub const RUN_STROKE_FRACTION: f32 = 0.45;
 /// Side of the blocks used to find stationary game overlays (banners) between keyframes.
 const OVERLAY_BLOCK: u32 = 16;
+/// Maximum drift (pixels) allowed between the live view and `last_keyframe` when continuing.
+const RESUME_MATCH_TOLERANCE_PX: i32 = 16;
+
+/// Persistent checkpoint state written to `run-state.json` after each row and on any stop so an
+/// interrupted run can resume in the same folder cleanly.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunState {
+    pub version: u32,
+    pub level: ZoomLevel,
+    pub crop: Rect,
+    pub rectified_size: Size,
+    pub perspective: Option<Perspective>,
+    pub perspective_fitted: bool,
+    pub complete: bool,
+    pub reason: SurveyStopReason,
+    #[serde(default)]
+    pub stop_detail: Option<String>,
+    /// Zero-based index of the last / current row (`0, 1, ...`).
+    pub current_row: u32,
+    /// `true` when `current_row` sweeps right (even rows); `false` when it sweeps left (odd rows).
+    pub forward: bool,
+    /// Column index to assign to the next newly captured tile in `current_row`.
+    pub next_col: u32,
+    /// `true` when `current_row` already hit the side wall cleanly and stopped before/while stepping down.
+    pub step_down_pending: bool,
+    pub stroke_fraction: f32,
+    pub step_right: Offset,
+    pub step_left: Offset,
+    pub step_down: Offset,
+    /// Solved `(TileId, Offset)` of tiles in row `current_row - 1` (for vertical links on resume).
+    pub prev_row_positions: Vec<(TileId, Offset)>,
+    /// Solved `(TileId, Offset)` of tiles already captured in `current_row`.
+    pub current_row_positions: Vec<(TileId, Offset)>,
+    /// Measured consecutive links inside `current_row` (for row-median consistency on tail tiles).
+    pub current_row_links: Vec<(Offset, f32, bool)>,
+    /// Last saved tile (what the game window shows when stopped).
+    pub last_keyframe: TileId,
+    pub guessed_links: u32,
+    pub duplicates: u32,
+}
 
 /// What the run is doing, for the progress line in the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -430,8 +474,11 @@ fn mask_overlays(frame: &Frame, known: &[u8], disagree: &[u8], screen: &[bool]) 
 struct Saved {
     manifest: Manifest,
     links: Vec<Link>,
-    /// (id, position) of the keyframes of the last saved row.
+    /// (id, position) of the row above `prev_row` (saved into `RunState::prev_row_positions`).
+    prior_row: Vec<(TileId, Offset)>,
+    /// (id, position) of the keyframes of the last saved row (`current_row`).
     prev_row: Vec<(TileId, Offset)>,
+    last_row_links: Vec<(Offset, f32, bool)>,
     rows: u32,
     guessed: u32,
     /// Keyframes dropped as near-duplicates (edge nudges).
@@ -442,6 +489,62 @@ struct Saved {
     perspective: Option<Perspective>,
     perspective_fitted: bool,
     frame_size: Option<Size>,
+}
+
+/// Checkpoint callback persisted after each saved row and when the run stops or finishes.
+pub type RunCheckpointCallback<'a> = dyn FnMut(&Manifest, &[Link], &RunState) -> Result<()> + 'a;
+
+#[derive(Clone, Copy)]
+struct StepMoves {
+    right: Offset,
+    left: Offset,
+    down: Offset,
+}
+
+impl Saved {
+    fn to_run_state(
+        &self,
+        opts: &RunOptions,
+        steps: StepMoves,
+        complete: bool,
+        reason: SurveyStopReason,
+        step_down_pending: bool,
+    ) -> Option<RunState> {
+        let last_keyframe = self.manifest.tiles.last()?.id;
+        let current_row = last_keyframe.row;
+        let next_col = self
+            .prev_row
+            .iter()
+            .filter(|(id, _)| id.row == current_row)
+            .map(|(id, _)| id.col + 1)
+            .max()
+            .unwrap_or(last_keyframe.col + 1);
+        Some(RunState {
+            version: 1,
+            level: opts.level,
+            crop: opts.crop,
+            rectified_size: self.frame_size.unwrap_or(self.manifest.crop_size),
+            perspective: self.perspective,
+            perspective_fitted: self.perspective_fitted,
+            complete,
+            reason,
+            stop_detail: None,
+            current_row,
+            forward: current_row.is_multiple_of(2),
+            next_col,
+            step_down_pending,
+            stroke_fraction: opts.stroke_fraction,
+            step_right: steps.right,
+            step_left: steps.left,
+            step_down: steps.down,
+            prev_row_positions: self.prior_row.clone(),
+            current_row_positions: self.prev_row.clone(),
+            current_row_links: self.last_row_links.clone(),
+            last_keyframe,
+            guessed_links: self.guessed,
+            duplicates: self.duplicates,
+        })
+    }
 }
 
 struct RowInput<'a> {
@@ -775,8 +878,9 @@ fn save_row(saved: &mut Saved, input: RowInput<'_>) -> Result<()> {
         None => Offset::ZERO,
     };
     let mut above = std::mem::take(&mut saved.pending);
+    let mut disk_above: HashMap<TileId, Frame> = HashMap::new();
     struct VertCand {
-        ui: usize,
+        up_id: TileId,
         up_pos: Offset,
         offset: Offset,
         score: f32,
@@ -786,27 +890,28 @@ fn save_row(saved: &mut Saved, input: RowInput<'_>) -> Result<()> {
     let mut base_est = initial_base;
     for (i, frame) in kept.iter().enumerate() {
         let pos = base_est + rel[i];
-        let Some((ui, &(up_id, up_pos))) = saved
+        let Some(&(up_id, up_pos)) = saved
             .prev_row
             .iter()
-            .enumerate()
-            .min_by_key(|(_, (_, p))| (p.dx - pos.dx).abs())
+            .min_by_key(|(_, p)| (p.dx - pos.dx).abs())
         else {
             v_cands.push(None);
             continue;
         };
-        let (off, score, ok) = match above.get(ui) {
-            Some(p) => measure_vertical_link(&p.frame, frame, pos - up_pos, down)?,
-            None => {
-                let up = store.read_tile(up_id)?;
-                measure_vertical_link(&up, frame, pos - up_pos, down)?
-            }
+        let (off, score, ok) = if let Some(p) = above.iter().find(|p| p.id == up_id) {
+            measure_vertical_link(&p.frame, frame, pos - up_pos, down)?
+        } else {
+            let up = match disk_above.entry(up_id) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => e.insert(store.read_tile(up_id)?),
+            };
+            measure_vertical_link(up, frame, pos - up_pos, down)?
         };
         if i == 0 && ok {
             base_est = up_pos + off;
         }
         v_cands.push(Some(VertCand {
-            ui,
+            up_id,
             up_pos,
             offset: off,
             score,
@@ -825,23 +930,22 @@ fn save_row(saved: &mut Saved, input: RowInput<'_>) -> Result<()> {
         })
         .collect();
     let base = median_offset(&implied_bases).unwrap_or(initial_base);
-    let mut ups: Vec<Option<(usize, Offset, bool)>> = vec![None; kept.len()];
+    let mut ups: Vec<Option<(TileId, Offset, bool)>> = vec![None; kept.len()];
     let v_tol = 28i32;
     let v_tight = Size::new((size.width / 4).max(64), (size.height / 4).max(64));
     for (i, frame) in kept.iter().enumerate() {
         let pos = base + rel[i];
-        let Some((ui, &(up_id, up_pos))) = saved
+        let Some(&(up_id, up_pos)) = saved
             .prev_row
             .iter()
-            .enumerate()
-            .min_by_key(|(_, (_, p))| (p.dx - pos.dx).abs())
+            .min_by_key(|(_, p)| (p.dx - pos.dx).abs())
         else {
             continue;
         };
         let expected_v = pos - up_pos;
         let cand_matches = v_cands[i]
             .as_ref()
-            .filter(|c| c.ok && c.ui == ui)
+            .filter(|c| c.ok && c.up_id == up_id)
             .filter(|c| {
                 (c.offset.dx - expected_v.dx).abs() <= v_tol
                     && (c.offset.dy - expected_v.dy).abs() <= v_tol
@@ -849,24 +953,28 @@ fn save_row(saved: &mut Saved, input: RowInput<'_>) -> Result<()> {
         let (off, score, ok) = if let Some(c) = cand_matches {
             (c.offset, c.score, true)
         } else {
-            let m = match above.get(ui) {
-                Some(p) => measure_offset_with_min_overlap(
+            let m = if let Some(p) = above.iter().find(|p| p.id == up_id) {
+                measure_offset_with_min_overlap(
                     &p.frame,
                     frame,
                     expected_v,
                     v_tight,
                     DEFAULT_MIN_OVERLAP_FRACTION,
-                )?,
-                None => {
-                    let up = store.read_tile(up_id)?;
-                    measure_offset_with_min_overlap(
-                        &up,
-                        frame,
-                        expected_v,
-                        v_tight,
-                        DEFAULT_MIN_OVERLAP_FRACTION,
-                    )?
-                }
+                )?
+            } else {
+                let up = match disk_above.entry(up_id) {
+                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(store.read_tile(up_id)?)
+                    }
+                };
+                measure_offset_with_min_overlap(
+                    up,
+                    frame,
+                    expected_v,
+                    v_tight,
+                    DEFAULT_MIN_OVERLAP_FRACTION,
+                )?
             };
             if m.confident
                 && (m.offset.dx - expected_v.dx).abs() <= v_tol
@@ -878,7 +986,7 @@ fn save_row(saved: &mut Saved, input: RowInput<'_>) -> Result<()> {
                 (expected_v, GUESSED_LINK_SCORE, false)
             }
         };
-        ups[i] = Some((ui, off, ok));
+        ups[i] = Some((up_id, off, ok));
         push_link(&mut saved.links, up_id, ids[i], (off, score));
     }
     let positions: Vec<Offset> = rel.iter().map(|r| base + *r).collect();
@@ -905,24 +1013,31 @@ fn save_row(saved: &mut Saved, input: RowInput<'_>) -> Result<()> {
         if i + 1 < kept.len() && row_links[i].2 {
             p.vote(&kept[i + 1], rel[i] - rel[i + 1], &screen);
         }
-        if let Some((ui, off, true)) = ups[i]
-            && let Some(up) = above.get(ui)
-        {
-            p.vote(&up.frame, off, &screen);
+        if let Some((up_id, off, true)) = ups[i] {
+            if let Some(up) = above.iter().find(|u| u.id == up_id) {
+                p.vote(&up.frame, off, &screen);
+            } else if let Some(up) = disk_above.get(&up_id) {
+                p.vote(up, off, &screen);
+            }
         }
         row_pending.push(p);
     }
 
     // 4. The row above gets the votes of this row (along measured vertical neighbours only).
-    for (j, up) in above.iter_mut().enumerate() {
+    for up in &mut above {
         let up_pos = saved
             .prev_row
-            .get(j)
+            .iter()
+            .find(|&&(id, _)| id == up.id)
             .map(|&(_, p)| p)
             .unwrap_or(Offset::ZERO);
         for (i, frame) in kept.iter().enumerate() {
-            if let Some((ui, off, true)) = ups[i] {
-                let rel_up = if ui == j { -off } else { up_pos - positions[i] };
+            if let Some((up_id, off, true)) = ups[i] {
+                let rel_up = if up_id == up.id {
+                    -off
+                } else {
+                    up_pos - positions[i]
+                };
                 up.vote(frame, rel_up, &screen);
             }
         }
@@ -942,7 +1057,9 @@ fn save_row(saved: &mut Saved, input: RowInput<'_>) -> Result<()> {
     }
 
     saved.pending = row_pending;
+    saved.prior_row = std::mem::take(&mut saved.prev_row);
     saved.prev_row = this_row;
+    saved.last_row_links = row_links;
     saved.rows += 1;
     events.emit(CoreEvent::CaptureProgress {
         rows_done: saved.rows,
@@ -951,8 +1068,350 @@ fn save_row(saved: &mut Saved, input: RowInput<'_>) -> Result<()> {
     Ok(())
 }
 
+struct ResumeTailInput<'a> {
+    row: u32,
+    anchor_rect: Frame,
+    raw_tail: Vec<Frame>,
+    step: Offset,
+    down: Offset,
+    store: &'a mut dyn TileStore,
+    events: &'a dyn EventSink,
+}
+
+/// Appends newly captured keyframes to a partial existing row during `continue_capture`.
+/// Never overwrites existing tile BMPs on disk (`anchor` and `prior_row` stay intact).
+fn append_resumed_row_tail(saved: &mut Saved, input: ResumeTailInput<'_>) -> Result<()> {
+    let ResumeTailInput {
+        row,
+        anchor_rect,
+        raw_tail,
+        step,
+        down,
+        store,
+        events,
+    } = input;
+    if raw_tail.is_empty() || saved.prev_row.is_empty() {
+        return Ok(());
+    }
+    let rect_tail: Vec<Frame> = match &saved.perspective {
+        Some(p) => raw_tail
+            .iter()
+            .map(|f| p.rectify(f))
+            .collect::<Result<_>>()?,
+        None => raw_tail,
+    };
+    let size = anchor_rect.size();
+    let dup = (
+        size.width as i32 / DUPLICATE_FRACTION,
+        size.height as i32 / DUPLICATE_FRACTION,
+    );
+
+    let (anchor_id, anchor_pos) = *saved
+        .prev_row
+        .last()
+        .ok_or_else(|| Error::Invalid("resumed row has no anchor tile".into()))?;
+    let base_col = saved
+        .prev_row
+        .iter()
+        .map(|(id, _)| id.col + 1)
+        .max()
+        .unwrap_or(0);
+
+    // Measure `anchor -> tail[0]` and `tail[k] -> tail[k+1]`.
+    let mut tail_kept: Vec<Frame> = Vec::with_capacity(rect_tail.len());
+    let mut tail_links: Vec<(Offset, f32, bool)> = Vec::new();
+    for frame in rect_tail {
+        if frame.size() != size {
+            return Err(Error::Invalid(format!(
+                "keyframe size changed from {size:?} to {:?}",
+                frame.size()
+            )));
+        }
+        let prev_frame = tail_kept.last().unwrap_or(&anchor_rect);
+        let (off, score, ok) = measure_in_row_link(prev_frame, &frame, step, size, dup)?;
+        if ok && off.dx.abs() < dup.0 && off.dy.abs() < dup.1 {
+            saved.duplicates += 1;
+            if let Some(last_slot) = tail_kept.last_mut() {
+                *last_slot = frame;
+                if let Some(link) = tail_links.last_mut() {
+                    link.0 = link.0 + off;
+                    link.1 = link.1.min(score);
+                }
+            }
+            // If `tail[0]` was a zero-nudge against `anchor` (already on disk), drop without overwriting `anchor`.
+            continue;
+        }
+        tail_links.push((off, score, ok));
+        tail_kept.push(frame);
+    }
+
+    if tail_kept.is_empty() {
+        return Ok(());
+    }
+
+    // Enforce consistency using the existing part of the row + new links.
+    let prior_med_samples: Vec<Offset> = saved
+        .last_row_links
+        .iter()
+        .chain(tail_links.iter())
+        .filter(|(_, _, ok)| *ok)
+        .map(|(o, _, _)| *o)
+        .collect();
+    if let Some(row_med) = median_offset(&prior_med_samples) {
+        let tol_x = (size.width as i32 / 14).max(24);
+        let tol_y = (size.height as i32 / 14).max(24);
+        let tight = Size::new((size.width / 4).max(64), (size.height / 5).max(64));
+        for i in 0..tail_links.len() {
+            let is_last =
+                i + 1 == tail_links.len() && (saved.last_row_links.len() + tail_links.len()) >= 3;
+            let (cur_off, _, cur_ok) = tail_links[i];
+            let outlier = !cur_ok
+                || (!is_last
+                    && ((cur_off.dx - row_med.dx).abs() > tol_x
+                        || (cur_off.dy - row_med.dy).abs() > tol_y));
+            if !outlier {
+                continue;
+            }
+            let prev_f = if i == 0 {
+                &anchor_rect
+            } else {
+                &tail_kept[i - 1]
+            };
+            let mut replaced = false;
+            if (row_med.dx - step.dx).abs() > 8 || (row_med.dy - step.dy).abs() > 8 || !cur_ok {
+                let retry = measure_offset_with_min_overlap(
+                    prev_f,
+                    &tail_kept[i],
+                    row_med,
+                    tight,
+                    DEFAULT_MIN_OVERLAP_FRACTION,
+                )?;
+                let near = (retry.offset.dx - row_med.dx).abs() <= tol_x
+                    && (retry.offset.dy - row_med.dy).abs() <= tol_y;
+                if retry.confident && (near || is_last) {
+                    tail_links[i] = (retry.offset, retry.score, true);
+                    replaced = true;
+                }
+            }
+            if !replaced {
+                tail_links[i] = (row_med, GUESSED_LINK_SCORE, false);
+            }
+        }
+    }
+
+    let ids: Vec<TileId> = (0..tail_kept.len() as u32)
+        .map(|i| TileId {
+            row,
+            col: base_col + i,
+        })
+        .collect();
+    let mut positions = Vec::with_capacity(tail_kept.len());
+    let mut pos_cur = anchor_pos;
+    for (i, &(off, score, ok)) in tail_links.iter().enumerate() {
+        if !ok {
+            saved.guessed += 1;
+        }
+        pos_cur = pos_cur + off;
+        positions.push(pos_cur);
+        let prev_id = if i == 0 { anchor_id } else { ids[i - 1] };
+        push_link(&mut saved.links, prev_id, ids[i], (off, score));
+        saved.last_row_links.push((off, score, ok));
+    }
+
+    // Link new tail tiles to `saved.prior_row` (the row above `row`, read from disk read-only).
+    let mut ups: Vec<Option<(TileId, Frame, Offset, bool)>> = vec![None; tail_kept.len()];
+    if !saved.prior_row.is_empty() {
+        let mut cache: HashMap<TileId, Frame> = HashMap::new();
+        for (i, frame) in tail_kept.iter().enumerate() {
+            let pos = positions[i];
+            let Some(&(up_id, up_pos)) = saved
+                .prior_row
+                .iter()
+                .min_by_key(|(_, p)| (p.dx - pos.dx).abs())
+            else {
+                continue;
+            };
+            let up_frame = match cache.get(&up_id) {
+                Some(f) => f.clone(),
+                None => {
+                    let f = store.read_tile(up_id)?;
+                    cache.insert(up_id, f.clone());
+                    f
+                }
+            };
+            let (off, score, ok) = measure_vertical_link(&up_frame, frame, pos - up_pos, down)?;
+            if !ok {
+                saved.guessed += 1;
+            }
+            push_link(&mut saved.links, up_id, ids[i], (off, score));
+            ups[i] = Some((up_id, up_frame, off, ok));
+        }
+    }
+
+    // Vote banners cleanly for newly captured tiles only (without touching existing tiles).
+    let screen = saved.screen.mask(size);
+    let mut new_pending = Vec::with_capacity(tail_kept.len());
+    for (i, frame) in tail_kept.iter().enumerate() {
+        let mut p = Pending::new(ids[i], frame.clone());
+        let prev_f = if i == 0 {
+            &anchor_rect
+        } else {
+            &tail_kept[i - 1]
+        };
+        if tail_links[i].2 {
+            let rel_prev = if i == 0 {
+                positions[0] - anchor_pos
+            } else {
+                positions[i] - positions[i - 1]
+            };
+            p.vote(prev_f, rel_prev, &screen);
+        }
+        if i + 1 < tail_kept.len() && tail_links[i + 1].2 {
+            p.vote(&tail_kept[i + 1], positions[i] - positions[i + 1], &screen);
+        }
+        if let Some((_, up_f, off, true)) = &ups[i] {
+            p.vote(up_f, *off, &screen);
+        }
+        new_pending.push(p);
+    }
+
+    for (i, p) in new_pending.iter().enumerate() {
+        let id = p.id;
+        store.write_tile(id, &p.masked(&screen)?)?;
+        saved.manifest.tiles.push(TileEntry {
+            id,
+            file: format!("tiles/r{:03}_c{:03}.bmp", id.row, id.col),
+        });
+        saved.prev_row.push((id, positions[i]));
+    }
+    saved.pending.extend(new_pending);
+    events.emit(CoreEvent::CaptureProgress {
+        rows_done: saved.rows,
+        tiles_done: saved.manifest.tiles.len() as u32,
+    });
+    Ok(())
+}
+
+/// Derives a resumable [`RunState`] purely from `manifest` + `links` when `run-state.json` is
+/// missing (one-time recovery for stopped runs such as `20261205-131100_L2`).
+pub fn rebuild_run_state_from_manifest(
+    manifest: &Manifest,
+    links: &[Link],
+    crop: Rect,
+    perspective: Option<Perspective>,
+    stroke_fraction: f32,
+) -> Result<RunState> {
+    if manifest.tiles.is_empty() {
+        return Err(Error::Invalid(
+            "manifest has no tiles to resume from".into(),
+        ));
+    }
+    let tile_ids: Vec<TileId> = manifest.tiles.iter().map(|t| t.id).collect();
+    let solved = solve_positions(&tile_ids, links)?;
+    let last_keyframe = manifest
+        .tiles
+        .last()
+        .ok_or_else(|| Error::Invalid("empty manifest".into()))?
+        .id;
+    let current_row = manifest
+        .tiles
+        .iter()
+        .map(|t| t.id.row)
+        .max()
+        .unwrap_or(last_keyframe.row);
+
+    let pos_of = |id: TileId| -> Result<Offset> {
+        let p = solved
+            .positions
+            .get(&id)
+            .ok_or_else(|| Error::Invalid(format!("unsolved tile position for {id:?}")))?;
+        Ok(Offset::new(p.x, p.y))
+    };
+
+    let mut cur_tiles: Vec<TileId> = manifest
+        .tiles
+        .iter()
+        .map(|t| t.id)
+        .filter(|id| id.row == current_row)
+        .collect();
+    cur_tiles.sort_by_key(|t| t.col);
+    let current_row_positions: Vec<(TileId, Offset)> = cur_tiles
+        .iter()
+        .map(|&id| Ok((id, pos_of(id)?)))
+        .collect::<Result<_>>()?;
+
+    let mut prev_tiles: Vec<TileId> = if current_row > 0 {
+        manifest
+            .tiles
+            .iter()
+            .map(|t| t.id)
+            .filter(|id| id.row == current_row - 1)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    prev_tiles.sort_by_key(|t| t.col);
+    let prev_row_positions: Vec<(TileId, Offset)> = prev_tiles
+        .iter()
+        .map(|&id| Ok((id, pos_of(id)?)))
+        .collect::<Result<_>>()?;
+
+    let mut current_row_links = Vec::new();
+    for pair in cur_tiles.windows(2) {
+        if let Some(l) = links.iter().find(|l| l.a == pair[0] && l.b == pair[1]) {
+            current_row_links.push((l.offset, l.score, l.score > GUESSED_LINK_SCORE));
+        }
+    }
+
+    let next_col = cur_tiles.last().map_or(0, |t| t.col + 1);
+    let safe = inner_crop_bounds(crop, DEFAULT_DRAG_MARGIN_PX)?;
+    let mut opts = RunOptions::new(crop, manifest.level);
+    opts.stroke_fraction = stroke_fraction;
+    let h = opts.pass_opts(SurveyAxis::Width);
+    let v = opts.pass_opts(SurveyAxis::Height);
+    let step_right = ground_move(&build_axis_drag(&h, safe, true), crop, perspective.as_ref());
+    let step_left = ground_move(
+        &build_axis_drag(&h, safe, false),
+        crop,
+        perspective.as_ref(),
+    );
+    let step_down = ground_move(&build_axis_drag(&v, safe, true), crop, perspective.as_ref());
+
+    let guessed_links = links
+        .iter()
+        .filter(|l| l.score <= GUESSED_LINK_SCORE)
+        .count() as u32;
+
+    Ok(RunState {
+        version: 1,
+        level: manifest.level,
+        crop,
+        rectified_size: manifest.crop_size,
+        perspective,
+        perspective_fitted: false,
+        complete: false,
+        reason: SurveyStopReason::CursorMoved,
+        stop_detail: None,
+        current_row,
+        forward: current_row.is_multiple_of(2),
+        next_col,
+        step_down_pending: false,
+        stroke_fraction,
+        step_right,
+        step_left,
+        step_down,
+        prev_row_positions,
+        current_row_positions,
+        current_row_links,
+        last_keyframe,
+        guessed_links,
+        duplicates: 0,
+    })
+}
+
 /// Runs one full capture: corner, rows, edges. `checkpoint` is called after every saved row
-/// with the manifest and links so far (the shell writes `manifest.json`).
+/// and on any stop with `(manifest, links, run_state)` so the shell persists `manifest.json` +
+/// `run-state.json`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_capture(
     frames: &mut dyn FrameSource,
@@ -961,7 +1420,7 @@ pub fn run_capture(
     clock: &dyn Clock,
     events: &dyn EventSink,
     stop_check: &dyn Fn() -> Option<SurveyStopReason>,
-    checkpoint: &mut dyn FnMut(&Manifest, &[Link]) -> Result<()>,
+    checkpoint: &mut RunCheckpointCallback<'_>,
     opts: &RunOptions,
 ) -> Result<RunResult> {
     if opts.crop.size.width < 64 || opts.crop.size.height < 64 {
@@ -1002,7 +1461,9 @@ pub fn run_capture(
             tiles: Vec::new(),
         },
         links: Vec::new(),
+        prior_row: Vec::new(),
         prev_row: Vec::new(),
+        last_row_links: Vec::new(),
         rows: 0,
         guessed: 0,
         duplicates: 0,
@@ -1019,35 +1480,33 @@ pub fn run_capture(
         keyframes,
         estimate: opts.estimate_keyframes,
     };
-    let finish = |saved: Saved, reason: SurveyStopReason, complete: bool| -> RunResult {
-        let keyframes = saved.manifest.tiles.len() as u32;
-        events.emit(CoreEvent::RunFinished {
-            reason,
-            complete,
-            rows: saved.rows,
-            keyframes,
-        });
-        RunResult {
-            keyframes,
-            rows: saved.rows,
-            reason,
-            complete,
-            perspective: saved.perspective,
-            perspective_fitted: saved.perspective_fitted,
-            guessed_links: saved.guessed,
-            duplicates: saved.duplicates,
-            duration_ms: clock.now_ms().saturating_sub(start_ms),
-            manifest: saved.manifest,
-            links: saved.links,
-        }
+    let steps = StepMoves {
+        right: ground_move(&right, opts.crop, opts.perspective.as_ref()),
+        left: ground_move(&left, opts.crop, opts.perspective.as_ref()),
+        down: ground_move(&down, opts.crop, opts.perspective.as_ref()),
     };
 
     if let Some(reason) = stop_check() {
-        return Ok(finish(saved, reason, false));
+        return finish_run(
+            saved, opts, steps, reason, false, false, start_ms, clock, events, checkpoint,
+        );
     }
     let mut current = match rig.frames.grab(opts.crop) {
         Ok(f) => f,
-        Err(e) => return Ok(finish(saved, classify_error(&e, stop_check), false)),
+        Err(e) => {
+            return finish_run(
+                saved,
+                opts,
+                steps,
+                classify_error(&e, stop_check),
+                false,
+                false,
+                start_ms,
+                clock,
+                events,
+                checkpoint,
+            );
+        }
     };
 
     // 1. Move to the top-left corner: left until the picture stops changing, then up.
@@ -1061,26 +1520,291 @@ pub fn run_capture(
                     current = f;
                     break;
                 }
-                Stroke::Stop(reason) => return Ok(finish(saved, reason, false)),
+                Stroke::Stop(reason) => {
+                    return finish_run(
+                        saved, opts, steps, reason, false, false, start_ms, clock, events,
+                        checkpoint,
+                    );
+                }
             }
             strokes += 1;
             if strokes >= opts.max_strokes_per_line {
-                return Ok(finish(saved, SurveyStopReason::EdgeReachedOrUnsure, false));
+                return finish_run(
+                    saved,
+                    opts,
+                    steps,
+                    SurveyStopReason::EdgeReachedOrUnsure,
+                    false,
+                    false,
+                    start_ms,
+                    clock,
+                    events,
+                    checkpoint,
+                );
             }
         }
     }
 
-    // 2. Rows: sweep, keep a keyframe after every stroke that moved the picture.
-    let step_right = ground_move(&right, opts.crop, opts.perspective.as_ref());
-    let step_left = ground_move(&left, opts.crop, opts.perspective.as_ref());
-    let step_down = ground_move(&down, opts.crop, opts.perspective.as_ref());
+    sweep_rows_loop(
+        &mut rig, &mut saved, current, store, clock, events, checkpoint, opts, &right, &left,
+        &down, start_ms,
+    )
+}
+
+/// Verifies that `current_raw` (once rectified with `perspective`) still matches
+/// `last_saved` within [`RESUME_MATCH_TOLERANCE_PX`], returning the rectified frame
+/// on success or `Error::Invalid("the game view moved; start a new Run")`.
+pub fn verify_resume_view(
+    last_saved: &Frame,
+    current_raw: &Frame,
+    perspective: Option<&Perspective>,
+) -> Result<Frame> {
+    let current_rect = match perspective {
+        Some(p) => p.rectify(current_raw)?,
+        None => current_raw.clone(),
+    };
+    if current_rect.size() != last_saved.size() {
+        return Err(Error::Invalid(
+            "the game view moved; start a new Run".into(),
+        ));
+    }
+    let search = Size::new(
+        (current_rect.size().width / 2).max(96),
+        (current_rect.size().height / 2).max(96),
+    );
+    let match_res = measure_offset_with_min_overlap(
+        last_saved,
+        &current_rect,
+        Offset::ZERO,
+        search,
+        DEFAULT_MIN_OVERLAP_FRACTION,
+    )?;
+    let near_match = (match_res.confident
+        && match_res.offset.dx.abs() <= RESUME_MATCH_TOLERANCE_PX
+        && match_res.offset.dy.abs() <= RESUME_MATCH_TOLERANCE_PX)
+        || frame_difference(last_saved, &current_rect)? <= 3.0;
+    if !near_match {
+        return Err(Error::Invalid(
+            "the game view moved; start a new Run".into(),
+        ));
+    }
+    Ok(current_rect)
+}
+
+/// Continues an interrupted capture in the SAME folder, verifying first that the live view still
+/// matches [`RunState::last_keyframe`] within a few pixels. Never writes or alters anything if
+/// the game view moved.
+#[allow(clippy::too_many_arguments)]
+pub fn continue_capture(
+    frames: &mut dyn FrameSource,
+    pointer: &mut dyn Pointer,
+    store: &mut dyn TileStore,
+    clock: &dyn Clock,
+    events: &dyn EventSink,
+    stop_check: &dyn Fn() -> Option<SurveyStopReason>,
+    checkpoint: &mut RunCheckpointCallback<'_>,
+    manifest: &Manifest,
+    links: &[Link],
+    state: &RunState,
+    opts: &RunOptions,
+) -> Result<RunResult> {
+    if state.complete {
+        return Err(Error::Invalid("run is already complete".into()));
+    }
+    let crop = state.crop;
+    let perspective = state.perspective.or(opts.perspective);
+    let safe = inner_crop_bounds(crop, DEFAULT_DRAG_MARGIN_PX)?;
+    let start_ms = clock.now_ms();
+
+    let h = opts.pass_opts(SurveyAxis::Width);
+    let v = opts.pass_opts(SurveyAxis::Height);
+    let right = build_axis_drag(&h, safe, true);
+    let left = build_axis_drag(&h, safe, false);
+    let down = build_axis_drag(&v, safe, true);
+
+    let last_saved = store.read_tile(state.last_keyframe)?;
+    let current_raw = frames.grab(crop)?;
+    let current_rect = verify_resume_view(&last_saved, &current_raw, perspective.as_ref())?;
+
+    let mut saved = Saved {
+        manifest: manifest.clone(),
+        links: links.to_vec(),
+        prior_row: state.prev_row_positions.clone(),
+        prev_row: state.current_row_positions.clone(),
+        last_row_links: state.current_row_links.clone(),
+        rows: state.current_row + 1,
+        guessed: state.guessed_links,
+        duplicates: state.duplicates,
+        pending: Vec::new(),
+        screen: ScreenOverlay::default(),
+        perspective,
+        perspective_fitted: state.perspective_fitted,
+        frame_size: Some(last_saved.size()),
+    };
+
+    let mut rig = Rig {
+        frames,
+        pointer,
+        clock,
+        events,
+        stop_check,
+        settle_opts: h.clone(),
+        last_preview_ms: None,
+    };
+
+    let steps = StepMoves {
+        right: state.step_right,
+        left: state.step_left,
+        down: state.step_down,
+    };
+    let mut current = current_raw;
+
+    if !state.step_down_pending {
+        let row = state.current_row;
+        let (drag, step) = if state.forward {
+            (&right, steps.right)
+        } else {
+            (&left, steps.left)
+        };
+        let mut raw_tail = Vec::new();
+        let mut stop: Option<SurveyStopReason> = None;
+        let mut strokes = 0;
+        let base_tiles = saved.manifest.tiles.len() as u32;
+        events.emit(CoreEvent::RunProgress {
+            phase: RunPhase::Capturing,
+            row,
+            keyframes: base_tiles,
+            estimate: opts.estimate_keyframes,
+        });
+        loop {
+            match rig.stroke(drag, &current)? {
+                Stroke::Moved(f) => {
+                    current = f.clone();
+                    raw_tail.push(f);
+                    events.emit(CoreEvent::RunProgress {
+                        phase: RunPhase::Capturing,
+                        row,
+                        keyframes: base_tiles + raw_tail.len() as u32,
+                        estimate: opts.estimate_keyframes,
+                    });
+                }
+                Stroke::Unchanged(f) => {
+                    current = f;
+                    break;
+                }
+                Stroke::Stop(reason) => {
+                    stop = Some(reason);
+                    break;
+                }
+            }
+            strokes += 1;
+            if strokes >= opts.max_strokes_per_line {
+                stop = Some(SurveyStopReason::EdgeReachedOrUnsure);
+                break;
+            }
+        }
+
+        if !raw_tail.is_empty() {
+            events.emit(CoreEvent::RunProgress {
+                phase: RunPhase::Saving,
+                row,
+                keyframes: base_tiles + raw_tail.len() as u32,
+                estimate: opts.estimate_keyframes,
+            });
+            append_resumed_row_tail(
+                &mut saved,
+                ResumeTailInput {
+                    row,
+                    anchor_rect: current_rect,
+                    raw_tail,
+                    step,
+                    down: steps.down,
+                    store,
+                    events,
+                },
+            )?;
+            if let Some(st) = saved.to_run_state(
+                opts,
+                steps,
+                false,
+                stop.unwrap_or(SurveyStopReason::EdgeReached),
+                false,
+            ) {
+                checkpoint(&saved.manifest, &saved.links, &st)?;
+            }
+        }
+
+        if let Some(reason) = stop {
+            return finish_run(
+                saved, opts, steps, reason, false, false, start_ms, clock, events, checkpoint,
+            );
+        }
+    }
+
+    // Step down into the next new row (`saved.rows`), checking for bottom edge.
+    match rig.stroke(&down, &current)? {
+        Stroke::Moved(f) => current = f,
+        Stroke::Unchanged(_) => {
+            return finish_run(
+                saved,
+                opts,
+                steps,
+                SurveyStopReason::EdgeReached,
+                true,
+                false,
+                start_ms,
+                clock,
+                events,
+                checkpoint,
+            );
+        }
+        Stroke::Stop(reason) => {
+            return finish_run(
+                saved, opts, steps, reason, false, true, start_ms, clock, events, checkpoint,
+            );
+        }
+    }
+
+    sweep_rows_loop(
+        &mut rig, &mut saved, current, store, clock, events, checkpoint, opts, &right, &left,
+        &down, start_ms,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sweep_rows_loop(
+    rig: &mut Rig<'_>,
+    saved: &mut Saved,
+    mut current: Frame,
+    store: &mut dyn TileStore,
+    clock: &dyn Clock,
+    events: &dyn EventSink,
+    checkpoint: &mut RunCheckpointCallback<'_>,
+    opts: &RunOptions,
+    right: &Drag,
+    left: &Drag,
+    down: &Drag,
+    start_ms: u64,
+) -> Result<RunResult> {
+    let mut steps = StepMoves {
+        right: ground_move(right, opts.crop, saved.perspective.as_ref()),
+        left: ground_move(left, opts.crop, saved.perspective.as_ref()),
+        down: ground_move(down, opts.crop, saved.perspective.as_ref()),
+    };
+    let progress = |phase: RunPhase, row: u32, keyframes: u32| CoreEvent::RunProgress {
+        phase,
+        row,
+        keyframes,
+        estimate: opts.estimate_keyframes,
+    };
+
     loop {
         let row = saved.rows;
         let forward = row.is_multiple_of(2);
         let (drag, step) = if forward {
-            (&right, step_right)
+            (right, steps.right)
         } else {
-            (&left, step_left)
+            (left, steps.left)
         };
         let mut raw = vec![current.clone()];
         events.emit(progress(
@@ -1122,42 +1846,204 @@ pub fn run_capture(
             row,
             saved.manifest.tiles.len() as u32 + raw.len() as u32,
         ));
-        let down_expected = if saved.perspective.is_some() && opts.perspective.is_none() {
-            // Tilt fitted on row 0: recompute the vertical step in ground pixels.
-            ground_move(&down, opts.crop, saved.perspective.as_ref())
-        } else {
-            step_down
-        };
-        let step = if saved.perspective.is_some() && opts.perspective.is_none() {
-            ground_move(drag, opts.crop, saved.perspective.as_ref())
-        } else {
-            step
-        };
+        let had_tilt = saved.perspective.is_some();
         save_row(
-            &mut saved,
+            saved,
             RowInput {
                 raw,
                 step,
-                down: down_expected,
+                down: steps.down,
                 crop: opts.crop,
                 store,
                 events,
             },
         )?;
-        checkpoint(&saved.manifest, &saved.links)?;
+        if !had_tilt && saved.perspective.is_some() {
+            steps = StepMoves {
+                right: ground_move(right, opts.crop, saved.perspective.as_ref()),
+                left: ground_move(left, opts.crop, saved.perspective.as_ref()),
+                down: ground_move(down, opts.crop, saved.perspective.as_ref()),
+            };
+        }
+        if let Some(st) = saved.to_run_state(
+            opts,
+            steps,
+            false,
+            stop.unwrap_or(SurveyStopReason::EdgeReached),
+            false,
+        ) {
+            checkpoint(&saved.manifest, &saved.links, &st)?;
+        }
 
         if let Some(reason) = stop {
-            return Ok(finish(saved, reason, false));
+            let owned = std::mem::replace(
+                saved,
+                Saved {
+                    manifest: Manifest {
+                        level: opts.level,
+                        crop_size: opts.crop.size,
+                        tiles: Vec::new(),
+                    },
+                    links: Vec::new(),
+                    prior_row: Vec::new(),
+                    prev_row: Vec::new(),
+                    last_row_links: Vec::new(),
+                    rows: 0,
+                    guessed: 0,
+                    duplicates: 0,
+                    pending: Vec::new(),
+                    screen: ScreenOverlay::default(),
+                    perspective: None,
+                    perspective_fitted: false,
+                    frame_size: None,
+                },
+            );
+            return finish_run(
+                owned, opts, steps, reason, false, false, start_ms, clock, events, checkpoint,
+            );
         }
         if saved.rows >= opts.max_rows {
-            return Ok(finish(saved, SurveyStopReason::EdgeReachedOrUnsure, false));
+            let owned = std::mem::replace(
+                saved,
+                Saved {
+                    manifest: Manifest {
+                        level: opts.level,
+                        crop_size: opts.crop.size,
+                        tiles: Vec::new(),
+                    },
+                    links: Vec::new(),
+                    prior_row: Vec::new(),
+                    prev_row: Vec::new(),
+                    last_row_links: Vec::new(),
+                    rows: 0,
+                    guessed: 0,
+                    duplicates: 0,
+                    pending: Vec::new(),
+                    screen: ScreenOverlay::default(),
+                    perspective: None,
+                    perspective_fitted: false,
+                    frame_size: None,
+                },
+            );
+            return finish_run(
+                owned,
+                opts,
+                steps,
+                SurveyStopReason::EdgeReachedOrUnsure,
+                false,
+                true,
+                start_ms,
+                clock,
+                events,
+                checkpoint,
+            );
         }
 
-        // 3. One stroke down; an unchanged picture means the bottom edge: done.
-        match rig.stroke(&down, &current)? {
+        // One stroke down; an unchanged picture means the bottom edge: done.
+        match rig.stroke(down, &current)? {
             Stroke::Moved(f) => current = f,
-            Stroke::Unchanged(_) => return Ok(finish(saved, SurveyStopReason::EdgeReached, true)),
-            Stroke::Stop(reason) => return Ok(finish(saved, reason, false)),
+            Stroke::Unchanged(_) => {
+                let owned = std::mem::replace(
+                    saved,
+                    Saved {
+                        manifest: Manifest {
+                            level: opts.level,
+                            crop_size: opts.crop.size,
+                            tiles: Vec::new(),
+                        },
+                        links: Vec::new(),
+                        prior_row: Vec::new(),
+                        prev_row: Vec::new(),
+                        last_row_links: Vec::new(),
+                        rows: 0,
+                        guessed: 0,
+                        duplicates: 0,
+                        pending: Vec::new(),
+                        screen: ScreenOverlay::default(),
+                        perspective: None,
+                        perspective_fitted: false,
+                        frame_size: None,
+                    },
+                );
+                return finish_run(
+                    owned,
+                    opts,
+                    steps,
+                    SurveyStopReason::EdgeReached,
+                    true,
+                    false,
+                    start_ms,
+                    clock,
+                    events,
+                    checkpoint,
+                );
+            }
+            Stroke::Stop(reason) => {
+                let owned = std::mem::replace(
+                    saved,
+                    Saved {
+                        manifest: Manifest {
+                            level: opts.level,
+                            crop_size: opts.crop.size,
+                            tiles: Vec::new(),
+                        },
+                        links: Vec::new(),
+                        prior_row: Vec::new(),
+                        prev_row: Vec::new(),
+                        last_row_links: Vec::new(),
+                        rows: 0,
+                        guessed: 0,
+                        duplicates: 0,
+                        pending: Vec::new(),
+                        screen: ScreenOverlay::default(),
+                        perspective: None,
+                        perspective_fitted: false,
+                        frame_size: None,
+                    },
+                );
+                return finish_run(
+                    owned, opts, steps, reason, false, true, start_ms, clock, events, checkpoint,
+                );
+            }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_run(
+    saved: Saved,
+    opts: &RunOptions,
+    steps: StepMoves,
+    reason: SurveyStopReason,
+    complete: bool,
+    step_down_pending: bool,
+    start_ms: u64,
+    clock: &dyn Clock,
+    events: &dyn EventSink,
+    checkpoint: &mut RunCheckpointCallback<'_>,
+) -> Result<RunResult> {
+    if let Some(st) = saved.to_run_state(opts, steps, complete, reason, step_down_pending) {
+        checkpoint(&saved.manifest, &saved.links, &st)?;
+    }
+    let keyframes = saved.manifest.tiles.len() as u32;
+    events.emit(CoreEvent::RunFinished {
+        reason,
+        detail: None,
+        complete,
+        rows: saved.rows,
+        keyframes,
+    });
+    Ok(RunResult {
+        keyframes,
+        rows: saved.rows,
+        reason,
+        complete,
+        perspective: saved.perspective,
+        perspective_fitted: saved.perspective_fitted,
+        guessed_links: saved.guessed,
+        duplicates: saved.duplicates,
+        duration_ms: clock.now_ms().saturating_sub(start_ms),
+        manifest: saved.manifest,
+        links: saved.links,
+    })
 }

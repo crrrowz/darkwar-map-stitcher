@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use common::{SynthWorld, WorldKind};
 use mapstitch_core::{
     Clock, CoreEvent, Drag, Error, EventSink, Frame, FrameSource, Link, MASKED_ALPHA, Manifest,
-    Perspective, PointF, Pointer, Rect, Result, RunOptions, Size, Stitcher, SurveyStopReason,
-    TileId, TileStore, ZoomLevel, run_capture,
+    Perspective, PointF, Pointer, RUN_STROKE_FRACTION, Rect, Result, RunOptions, RunState, Size,
+    Stitcher, SurveyStopReason, TileId, TileStore, ZoomLevel, continue_capture,
+    rebuild_run_state_from_manifest, run_capture,
 };
 
 /// Real L1 calibration on the owner's PC.
@@ -122,6 +123,23 @@ impl FrameSource for Frames<'_> {
 }
 
 struct Mouse<'a>(&'a TiltRig);
+
+/// Triggers `stopped` *before* moving the fake camera once `limit` drags have completed,
+/// matching real execution where a cursor-move stop aborts before the next drag shifts the view.
+struct MouseStopAt<'a> {
+    rig: &'a TiltRig,
+    limit: u32,
+    stopped: &'a Cell<bool>,
+}
+impl Pointer for MouseStopAt<'_> {
+    fn drag(&mut self, drag: &Drag) -> Result<()> {
+        if self.rig.drags.get() >= self.limit {
+            self.stopped.set(true);
+            return Err(Error::Port("cursor moved".into()));
+        }
+        Mouse(self.rig).drag(drag)
+    }
+}
 impl Pointer for Mouse<'_> {
     fn drag(&mut self, drag: &Drag) -> Result<()> {
         let rig = self.0;
@@ -227,7 +245,7 @@ fn run(world: Size, look: Look, saved_tilt: bool, stop_after_drags: Option<u32>)
     };
     let mut checkpoints = 0u32;
     let mut last_tiles = 0usize;
-    let mut checkpoint = |m: &Manifest, _l: &[Link]| -> Result<()> {
+    let mut checkpoint = |m: &Manifest, _l: &[Link], _s: &RunState| -> Result<()> {
         checkpoints += 1;
         assert!(m.tiles.len() >= last_tiles, "manifest never shrinks");
         last_tiles = m.tiles.len();
@@ -280,7 +298,7 @@ fn run_covers_a_tilted_map_and_stitches_it_to_the_right_size() {
     assert!(r.rows >= 3, "rows {}", r.rows);
     assert_eq!(r.keyframes as usize, out.store.tiles.len());
     assert_eq!(r.manifest.tiles.len(), out.store.tiles.len());
-    assert_eq!(out.checkpoints, r.rows);
+    assert!(out.checkpoints >= r.rows);
     assert_eq!(r.guessed_links, 0, "all links measured from the images");
 
     let report = Stitcher::new()
@@ -619,7 +637,7 @@ fn l2_low_texture_repetitive_world_covers_without_staircase_or_holes() {
     let opts = RunOptions::new(L2_CROP, ZoomLevel::L2);
     // Do NOT pre-populate opts.perspective: reproduces running L2 directly without pre-fit.
     let stop = || None;
-    let mut checkpoint = |_: &Manifest, _: &[Link]| -> Result<()> { Ok(()) };
+    let mut checkpoint = |_: &Manifest, _: &[Link], _: &RunState| -> Result<()> { Ok(()) };
     let r = run_capture(
         &mut L2Frames(&rig),
         &mut L2Mouse(&rig),
@@ -753,7 +771,7 @@ fn outlier_in_row_link_uses_row_median_and_skips_false_mask_votes() {
     let mut opts = RunOptions::new(CROP, ZoomLevel::L1);
     opts.perspective = Some(rig.persp);
     let stop = || None;
-    let mut checkpoint = |_: &Manifest, _: &[Link]| -> Result<()> { Ok(()) };
+    let mut checkpoint = |_: &Manifest, _: &[Link], _: &RunState| -> Result<()> { Ok(()) };
     let r = run_capture(
         &mut GlitchFrames(&rig, &flat),
         &mut Mouse(&rig),
@@ -793,4 +811,231 @@ fn outlier_in_row_link_uses_row_median_and_skips_false_mask_votes() {
         drags: rig.drags.get(),
     };
     stitch_and_check(&mut out, world_size);
+}
+
+#[test]
+fn continue_mid_row_resume_matches_uninterrupted_run() {
+    let world = Size::new(3_000, 2_200);
+    let baseline = run(world, Look::default(), true, None);
+    let base_tiles = baseline.result.keyframes;
+
+    // Interrupt mid-row (drags == 20, part-way through row 2).
+    let rig = TiltRig::new(
+        SynthWorld::new(31337, world, WorldKind::Plain),
+        (world.width as f64 / 2.0, world.height as f64 / 2.0),
+        Look::default(),
+    );
+    let mut store = MemStore::default();
+    let events = Events(RefCell::new(Vec::new()));
+    let mut opts = RunOptions::new(CROP, ZoomLevel::L1);
+    opts.perspective = Some(rig.persp);
+    let stopped = Cell::new(false);
+    let stop_at_20 = || stopped.get().then_some(SurveyStopReason::CursorMoved);
+    let mut mouse = MouseStopAt {
+        rig: &rig,
+        limit: 20,
+        stopped: &stopped,
+    };
+    let saved_state: RefCell<Option<RunState>> = RefCell::new(None);
+    let mut checkpoint = |_: &Manifest, _: &[Link], st: &RunState| -> Result<()> {
+        *saved_state.borrow_mut() = Some(st.clone());
+        Ok(())
+    };
+    let partial = run_capture(
+        &mut Frames(&rig),
+        &mut mouse,
+        &mut store,
+        &rig,
+        &events,
+        &stop_at_20,
+        &mut checkpoint,
+        &opts,
+    )
+    .expect("partial run");
+    assert!(!partial.complete);
+    assert_eq!(partial.reason, SurveyStopReason::CursorMoved);
+    let state = saved_state
+        .borrow()
+        .clone()
+        .expect("run-state checkpoint written on stop");
+    assert!(!state.complete);
+    assert!(state.next_col > 0);
+    assert_eq!(state.last_keyframe.row, state.current_row);
+
+    // Continue cleanly with no interruption from the exact spot the game stopped on.
+    let stop_none = || None;
+    let resumed = continue_capture(
+        &mut Frames(&rig),
+        &mut Mouse(&rig),
+        &mut store,
+        &rig,
+        &events,
+        &stop_none,
+        &mut checkpoint,
+        &partial.manifest,
+        &partial.links,
+        &state,
+        &opts,
+    )
+    .expect("continue");
+    assert!(resumed.complete);
+    assert_eq!(resumed.reason, SurveyStopReason::EdgeReached);
+    assert_eq!(resumed.guessed_links, 0);
+    assert!(
+        (resumed.keyframes as i32 - base_tiles as i32).abs() <= 1,
+        "resumed keyframes={} vs uninterrupted={base_tiles}",
+        resumed.keyframes
+    );
+    let mut ids: Vec<_> = resumed.manifest.tiles.iter().map(|t| t.id).collect();
+    ids.sort_by_key(|t| (t.row, t.col));
+    ids.dedup();
+    assert_eq!(
+        ids.len(),
+        resumed.manifest.tiles.len(),
+        "no duplicate tile IDs"
+    );
+    let final_state = saved_state.borrow().clone().expect("final state");
+    assert!(final_state.complete);
+
+    let mut out = Outcome {
+        result: resumed,
+        store,
+        checkpoints: 0,
+        drags: rig.drags.get(),
+    };
+    stitch_and_check(&mut out, world);
+}
+
+#[test]
+fn continue_after_view_moved_refuses_without_modifying_store() {
+    let world = Size::new(3_000, 2_200);
+    let rig = TiltRig::new(
+        SynthWorld::new(31337, world, WorldKind::Plain),
+        (world.width as f64 / 2.0, world.height as f64 / 2.0),
+        Look::default(),
+    );
+    let mut store = MemStore::default();
+    let events = Events(RefCell::new(Vec::new()));
+    let mut opts = RunOptions::new(CROP, ZoomLevel::L1);
+    opts.perspective = Some(rig.persp);
+    let stop_at_14 = || (rig.drags.get() >= 14).then_some(SurveyStopReason::Hotkey);
+    let saved_state: RefCell<Option<RunState>> = RefCell::new(None);
+    let mut checkpoint = |_: &Manifest, _: &[Link], st: &RunState| -> Result<()> {
+        *saved_state.borrow_mut() = Some(st.clone());
+        Ok(())
+    };
+    let partial = run_capture(
+        &mut Frames(&rig),
+        &mut Mouse(&rig),
+        &mut store,
+        &rig,
+        &events,
+        &stop_at_14,
+        &mut checkpoint,
+        &opts,
+    )
+    .expect("partial");
+    let state = saved_state.borrow().clone().expect("state");
+    let tiles_before = store.tiles.len();
+
+    // Pan game camera away by 180 px -> Continue MUST refuse and touch nothing.
+    let (cx, cy) = rig.cam.get();
+    rig.set_cam(cx + 180.0, cy);
+    let stop_none = || None;
+    let err = continue_capture(
+        &mut Frames(&rig),
+        &mut Mouse(&rig),
+        &mut store,
+        &rig,
+        &events,
+        &stop_none,
+        &mut checkpoint,
+        &partial.manifest,
+        &partial.links,
+        &state,
+        &opts,
+    )
+    .expect_err("must refuse moved view");
+    assert!(
+        err.to_string().to_lowercase().contains("view moved"),
+        "expected 'view moved' message, got: {err}"
+    );
+    assert_eq!(store.tiles.len(), tiles_before);
+}
+
+#[test]
+fn rebuild_run_state_from_manifest_recovers_partial_row_and_resumes() {
+    let world = Size::new(3_000, 2_200);
+    let baseline = run(world, Look::default(), true, None);
+    let base_tiles = baseline.result.keyframes;
+
+    let rig = TiltRig::new(
+        SynthWorld::new(31337, world, WorldKind::Plain),
+        (world.width as f64 / 2.0, world.height as f64 / 2.0),
+        Look::default(),
+    );
+    let mut store = MemStore::default();
+    let events = Events(RefCell::new(Vec::new()));
+    let mut opts = RunOptions::new(CROP, ZoomLevel::L1);
+    opts.perspective = Some(rig.persp);
+    let stopped = Cell::new(false);
+    let stop_at_20 = || stopped.get().then_some(SurveyStopReason::CursorMoved);
+    let mut mouse = MouseStopAt {
+        rig: &rig,
+        limit: 20,
+        stopped: &stopped,
+    };
+    let mut checkpoint = |_: &Manifest, _: &[Link], _: &RunState| -> Result<()> { Ok(()) };
+    let partial = run_capture(
+        &mut Frames(&rig),
+        &mut mouse,
+        &mut store,
+        &rig,
+        &events,
+        &stop_at_20,
+        &mut checkpoint,
+        &opts,
+    )
+    .expect("partial");
+
+    // Rebuild solely from manifest + links (no run-state.json).
+    let rebuilt = rebuild_run_state_from_manifest(
+        &partial.manifest,
+        &partial.links,
+        CROP,
+        Some(rig.persp),
+        RUN_STROKE_FRACTION,
+    )
+    .expect("rebuild state");
+    let last_tile = partial.manifest.tiles.last().expect("last tile").id;
+    assert_eq!(rebuilt.last_keyframe, last_tile);
+    assert_eq!(rebuilt.current_row, last_tile.row);
+    assert_eq!(rebuilt.forward, last_tile.row.is_multiple_of(2));
+    assert!(!rebuilt.prev_row_positions.is_empty());
+
+    let stop_none = || None;
+    let resumed = continue_capture(
+        &mut Frames(&rig),
+        &mut Mouse(&rig),
+        &mut store,
+        &rig,
+        &events,
+        &stop_none,
+        &mut checkpoint,
+        &partial.manifest,
+        &partial.links,
+        &rebuilt,
+        &opts,
+    )
+    .expect("continue from rebuilt state");
+    assert!(resumed.complete);
+    assert_eq!(resumed.guessed_links, 0);
+    assert!((resumed.keyframes as i32 - base_tiles as i32).abs() <= 1);
+    let mut out = Outcome {
+        result: resumed,
+        store,
+        checkpoints: 0,
+        drags: rig.drags.get(),
+    };
+    stitch_and_check(&mut out, world);
 }
