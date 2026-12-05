@@ -28,6 +28,8 @@ fn main() {
             commands::start_survey,
             commands::stop_survey,
             commands::start_capture,
+            commands::get_resumable_run,
+            commands::continue_capture,
             commands::stop_capture,
             commands::stitch,
             commands::open_output,

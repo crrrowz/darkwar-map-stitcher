@@ -22,6 +22,7 @@ export type RunUi =
       state: "stitching";
       keyframes: number;
       reason: SurveyStopReason;
+      detail: string | null;
       complete: boolean;
     }
   | {
@@ -32,9 +33,10 @@ export type RunUi =
       keyframes: number;
       complete: boolean;
       reason: SurveyStopReason;
+      detail: string | null;
       error: string | null;
     }
-  | { state: "nothing"; reason: SurveyStopReason }
+  | { state: "nothing"; reason: SurveyStopReason; detail: string | null }
   | { state: "error"; error: unknown };
 
 export type RunEvent = RunProgress | RunFinished | MapReady;
@@ -54,12 +56,17 @@ export function reduceRun(ui: RunUi, ev: RunEvent): RunUi {
       };
     case "run-finished":
       if (ev.keyframes === 0) {
-        return { state: "nothing", reason: ev.reason };
+        return {
+          state: "nothing",
+          reason: ev.reason,
+          detail: ev.detail ?? null,
+        };
       }
       return {
         state: "stitching",
         keyframes: ev.keyframes,
         reason: ev.reason,
+        detail: ev.detail ?? null,
         complete: ev.complete,
       };
     case "map-ready": {
@@ -72,6 +79,7 @@ export function reduceRun(ui: RunUi, ev: RunEvent): RunUi {
         keyframes: ev.keyframes,
         complete: prev?.complete ?? true,
         reason: prev?.reason ?? "edgeReached",
+        detail: prev?.detail ?? null,
         error: ev.error,
       };
     }

@@ -52,6 +52,11 @@ const en = {
   runWhyError: "Stopped on an error.",
   runFolder: "Folder: output\\{id}",
   runOpen: "Open in Chrome",
+  runContinue: "Continue last run",
+  runContinueInfo:
+    "Paused run ready ({id}): {keyframes} keyframes (row {row}, col {col}).",
+  runContinueRebuilt:
+    "Recovered paused run ({id}): {keyframes} keyframes from manifest.",
   advanced: "Advanced (testing tools)",
   saveTestFrame: "Save test frame",
   savingTestFrame: "Saving test frame…",
@@ -207,6 +212,11 @@ const ar: Record<StringKey, string> = {
   runWhyError: "توقف بسبب خطأ.",
   runFolder: "المجلد: output\\{id}",
   runOpen: "افتح بكروم",
+  runContinue: "متابعة آخر تشغيل",
+  runContinueInfo:
+    "تشغيل متوقف جاهز للمتابعة ({id}): {keyframes} صورة (الصف {row}، العمود {col}).",
+  runContinueRebuilt:
+    "تم استرجاع التشغيل المتوقف ({id}): {keyframes} صورة من الملف.",
   advanced: "متقدم (أدوات اختبار)",
   saveTestFrame: "حفظ إطار تجريبي",
   savingTestFrame: "جارٍ حفظ الإطار التجريبي…",

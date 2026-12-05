@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mapstitch_core::{Error, Point, Result};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
@@ -21,6 +21,8 @@ use crate::input::DragSafetyHook;
 
 /// Maximum Euclidean distance (physical pixels) between the app's placed cursor and real cursor.
 pub const MAX_CURSOR_DEVIATION_PX: i32 = 30;
+/// Minimum duration (ms) a cursor deviation must persist across two reads before stopping.
+pub const CURSOR_PERSIST_MS: u64 = 100;
 
 const HOTKEY_ID: i32 = 1;
 
@@ -44,6 +46,45 @@ pub fn cursor_deviated(expected: Option<Point>, actual: Point, max_px: i32) -> b
     let dy = (actual.y - exp.y) as i64;
     let limit = max_px.max(0) as i64;
     dx * dx + dy * dy > limit * limit
+}
+
+/// Requires cursor deviation to persist across at least two reads `persist_ms` apart so
+/// transient OS input queue / tooltip / SendInput jitter never halts a long run.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CursorMoveGuard {
+    first_deviated_ms: Option<u64>,
+}
+
+impl CursorMoveGuard {
+    pub fn reset(&mut self) {
+        self.first_deviated_ms = None;
+    }
+
+    /// Updates persistence state and returns `Some((dist_px, elapsed_ms))` when confirmed.
+    pub fn update(
+        &mut self,
+        expected: Option<Point>,
+        actual: Point,
+        now_ms: u64,
+        max_px: i32,
+        persist_ms: u64,
+    ) -> Option<(i32, u64)> {
+        if !cursor_deviated(expected, actual, max_px) {
+            self.first_deviated_ms = None;
+            return None;
+        }
+        let exp = expected?;
+        let dist = ((actual.x - exp.x) as f64)
+            .hypot((actual.y - exp.y) as f64)
+            .round() as i32;
+        let first = *self.first_deviated_ms.get_or_insert(now_ms);
+        let elapsed = now_ms.saturating_sub(first);
+        if elapsed >= persist_ms {
+            Some((dist, elapsed))
+        } else {
+            None
+        }
+    }
 }
 
 /// Pure foreground check (`true` only when both handles are non-zero and equal).
@@ -153,6 +194,9 @@ pub struct WinSafetyMonitor {
     user_stop: Arc<AtomicBool>,
     hotkey_fired: Arc<AtomicBool>,
     expected_cursor: Mutex<Option<Point>>,
+    cursor_guard: Mutex<CursorMoveGuard>,
+    stop_detail: Mutex<Option<String>>,
+    started_at: Instant,
     _hotkey_listener: HotkeyListener,
 }
 
@@ -167,8 +211,24 @@ impl WinSafetyMonitor {
             user_stop,
             hotkey_fired,
             expected_cursor: Mutex::new(None),
+            cursor_guard: Mutex::new(CursorMoveGuard::default()),
+            stop_detail: Mutex::new(None),
+            started_at: Instant::now(),
             _hotkey_listener: listener,
         }))
+    }
+
+    pub fn last_stop_detail(&self) -> Option<String> {
+        self.stop_detail.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn record_detail(&self, msg: String) {
+        eprintln!("[safety] {msg}");
+        if let Ok(mut g) = self.stop_detail.lock()
+            && g.is_none()
+        {
+            *g = Some(msg);
+        }
     }
 
     fn target_hwnd(&self) -> HWND {
@@ -187,6 +247,7 @@ impl WinSafetyMonitor {
             )
         };
         if !alive || !not_minimized {
+            self.record_detail("game window closed or minimized".into());
             return Some(SafetyStopReason::WindowClosed);
         }
 
@@ -196,23 +257,58 @@ impl WinSafetyMonitor {
             Ok(g) => *g,
             Err(_) => return Some(SafetyStopReason::Error),
         };
-        let cursor_moved = if expected.is_some() {
+        let mut cursor_moved = false;
+        let mut moved_detail = None;
+        if let Some(exp) = expected {
             let mut pt = POINT::default();
             // SAFETY: `GetCursorPos` writes to a valid `POINT` pointer.
             if unsafe { GetCursorPos(&mut pt) }.is_err() {
                 return Some(SafetyStopReason::Error);
             }
-            cursor_deviated(expected, Point::new(pt.x, pt.y), MAX_CURSOR_DEVIATION_PX)
-        } else {
-            false
-        };
+            let actual = Point::new(pt.x, pt.y);
+            let now_ms = self.started_at.elapsed().as_millis() as u64;
+            let mut guard = match self.cursor_guard.lock() {
+                Ok(g) => g,
+                Err(_) => return Some(SafetyStopReason::Error),
+            };
+            if let Some((dist, elapsed)) = guard.update(
+                Some(exp),
+                actual,
+                now_ms,
+                MAX_CURSOR_DEVIATION_PX,
+                CURSOR_PERSIST_MS,
+            ) {
+                cursor_moved = true;
+                moved_detail = Some(format!(
+                    "expected=({}, {}), actual=({}, {}), dist={dist} px, persist={elapsed} ms",
+                    exp.x, exp.y, actual.x, actual.y
+                ));
+            }
+        }
 
-        evaluate_safety(
+        let reason = evaluate_safety(
             self.user_stop.load(Ordering::Acquire),
             self.hotkey_fired.load(Ordering::Acquire),
             fg_valid,
             cursor_moved,
-        )
+        );
+        if let Some(r) = reason {
+            match r {
+                SafetyStopReason::CursorMoved => {
+                    if let Some(d) = moved_detail {
+                        self.record_detail(format!("cursor moved: {d}"));
+                    }
+                }
+                SafetyStopReason::FocusLost => {
+                    self.record_detail(format!(
+                        "focus lost: fg_hwnd=0x{:x}, target_hwnd=0x{:x}",
+                        fg.0 as isize, self.target_hwnd_raw
+                    ));
+                }
+                _ => {}
+            }
+        }
+        reason
     }
 }
 
@@ -225,6 +321,9 @@ impl DragSafetyHook for WinSafetyMonitor {
     }
 
     fn set_expected_cursor(&self, screen_pos: Option<Point>) {
+        if let Ok(mut guard) = self.cursor_guard.lock() {
+            guard.reset();
+        }
         if let Ok(mut guard) = self.expected_cursor.lock() {
             *guard = screen_pos;
         }

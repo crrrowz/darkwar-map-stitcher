@@ -122,6 +122,8 @@ pub enum CoreEvent {
     },
     RunFinished {
         reason: SurveyStopReason,
+        #[serde(default)]
+        detail: Option<String>,
         complete: bool,
         rows: u32,
         keyframes: u32,
