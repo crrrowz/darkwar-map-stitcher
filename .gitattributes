@@ -1,0 +1,8 @@
+# Store and check out text with LF everywhere, so prettier --check passes in
+# fresh worktrees on Windows (core.autocrlf would otherwise give CRLF).
+* text=auto eol=lf
+
+*.png binary
+*.ico binary
+*.bmp binary
+*.webp binary

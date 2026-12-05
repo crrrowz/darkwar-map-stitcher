@@ -1,0 +1,33 @@
+{
+    "updatedAt":  "2026-12-05T11:48:39Z",
+    "levels":  {
+                   "L1":  {
+                              "level":  "L1",
+                              "captureId":  "20261205-004046_L1",
+                              "date":  "20261205-004046",
+                              "size":  {
+                                           "width":  3189,
+                                           "height":  2248
+                                       },
+                              "tiles":  177,
+                              "tileSize":  256,
+                              "overlap":  0,
+                              "format":  "jpg",
+                              "tilesUrl":  "maps/L1/map_files/"
+                          },
+                   "L2":  {
+                              "level":  "L2",
+                              "captureId":  "20261205-131100_L2",
+                              "date":  "20261205-131100",
+                              "size":  {
+                                           "width":  15289,
+                                           "height":  10920
+                                       },
+                              "tiles":  3478,
+                              "tileSize":  256,
+                              "overlap":  0,
+                              "format":  "jpg",
+                              "tilesUrl":  "maps/L2/map_files/"
+                          }
+               }
+}

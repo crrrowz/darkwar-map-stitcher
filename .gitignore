@@ -1,0 +1,27 @@
+# Gradle / Kotlin
+.gradle/
+build/
+.kotlin/
+local.properties
+# IDE
+.idea/
+*.iml
+captures/
+# OS
+Thumbs.db
+.DS_Store
+# Map captures (large, may contain other players' names)
+/output/
+/recordings/
+# Published maps live on the orphan gh-pages branch, never on main
+site/maps/*/
+# Local temporary backups of previously published maps (auto-pruned after 3 days)
+/backups/
+# Rust
+/target/
+# Web UI
+node_modules/
+/apps/desktop/dist/
+/apps/desktop/src-tauri/gen/schemas/
+# Local shell history (PSReadLine profile writes it here)
+PowerShellHistory.txt

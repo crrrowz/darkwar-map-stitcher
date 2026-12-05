@@ -1,0 +1,16 @@
+[package]
+name = "mapstitch-core"
+description = "Pure core of Map Stitcher: geometry, settings, ports and entry points. No OS, UI, file-system, network or real-clock access."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Purity rule (AGENTS.md, D2): no `windows`, `tauri`, I/O or clock crates here.
+# Guarded by tests/purity_guard.rs.
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json = "1"

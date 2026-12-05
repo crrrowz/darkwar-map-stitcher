@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Live Published Maps
+    url: https://crrrowz.github.io/darkwar-map-stitcher/
+    about: Browse the latest published L1 and L2 world maps
+  - name: Security Policy
+    url: https://github.com/crrrowz/darkwar-map-stitcher/blob/main/SECURITY.md
+    about: How to report security or safety-stop issues privately

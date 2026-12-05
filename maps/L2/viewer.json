@@ -1,0 +1,15 @@
+{
+  "date": "20261205-131100",
+  "tileCount": 1647,
+  "layers": [
+    {
+      "level": "L2",
+      "tilesUrl": "map_files/",
+      "format": "jpg",
+      "tileSize": 256,
+      "overlap": 0,
+      "width": 15289,
+      "height": 10920
+    }
+  ]
+}

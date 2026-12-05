@@ -1,0 +1,14 @@
+{
+  "name": "mapstitch-root",
+  "private": true,
+  "license": "MIT",
+  "description": "Shortcuts so pnpm commands work from the repo root; the UI lives in apps/desktop.",
+  "scripts": {
+    "dev": "pnpm --dir apps/desktop dev",
+    "dev:web": "pnpm --dir apps/desktop dev:web",
+    "tauri": "pnpm --dir apps/desktop tauri",
+    "build": "pnpm --dir apps/desktop build",
+    "lint": "pnpm --dir apps/desktop lint",
+    "test": "pnpm --dir apps/desktop test"
+  }
+}
