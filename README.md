@@ -86,19 +86,25 @@ pnpm tauri build
 
 ## How to Publish Maps to GitHub Pages
 
-Published maps live on a **single-commit orphan `gh-pages` branch** (never on `main`), keeping repository history small ([D27](docs/planning/decisions.md)). After capturing an `L1` and/or `L2` map under `output/<capture_id>/`, run:
+Published maps live on a **single-commit orphan `gh-pages` branch** (never on `main`), keeping repository history small ([D27](docs/planning/decisions.md)). Run one command with no folder name to auto-publish the latest finished `L1` and `L2` maps from `output\`:
 
 ```powershell
-.\scripts\publish-map.ps1 -OutputDir "output\20261205-010000_L1" -WhatIf   # preview first
-.\scripts\publish-map.ps1 -OutputDir "output\20261205-010000_L1"
-.\scripts\publish-map.ps1 -OutputDir "output\20261205-013000_L2"
-git push -f origin gh-pages
+.\scripts\publish-map.ps1 -WhatIf   # preview what would publish or clean up
+.\scripts\publish-map.ps1           # build local gh-pages commit for newer levels
+.\scripts\publish-map.ps1 -Push     # publish and force-push origin/gh-pages live
 ```
 
-Each publish:
-- Moves the previous map of that level from `gh-pages` into local `backups\maps\<level>\<old_capture_id>\` (git-ignored) and automatically deletes backups older than 3 days (`-KeepDays 3`).
-- Copies only `map.dzi`, `viewer.json`, and compressed JPEG pyramid tiles (`map_files/**/*.jpg` — no BMP keyframes), preserves other published levels, and updates `maps/index.json`.
-- Rebuilds `gh-pages` from scratch as one orphan commit so GitHub Pages (**Deploy from branch `gh-pages` / `(root)`**) serves the latest maps without growing git history.
+To pick a specific folder manually:
+
+```powershell
+.\scripts\publish-map.ps1 -OutputDir "output\20261205-004313_L2" -Push
+```
+
+In auto mode, the script:
+- Scans `output\` for folders named `YYYYMMDD-HHMMSS_L<n>` with a finished stitched pyramid (`manifest.json`, `map.dzi`, `viewer.json`, and `map_files/**/*.jpg`), ignoring `debug\`, `real-*`, `synthetic-*`, and incomplete runs.
+- Compares each level against `maps/index.json` on `gh-pages` and publishes only newer captures together in one orphan commit (skipping levels already up to date).
+- Moves any replaced map into local `backups\maps\<level>\<old_capture_id>\` (git-ignored) and deletes backups older than 3 days (`-KeepDays 3`).
+- Prints a per-level summary and the live URL `https://crrrowz.github.io/darkwar-map-stitcher/` (pushes only when `-Push` is passed).
 
 ---
 

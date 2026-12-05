@@ -127,3 +127,7 @@ changed only by a new entry that names the one it replaces.
   and rebuilds `gh-pages` as a single orphan commit (site files + latest map of each level, JPEG
   tiles + `.dzi` + `viewer.json` only). GitHub Pages deploys directly from branch `gh-pages` (`/`
   root) instead of a `main` workflow so pushing code never overwrites published maps.
+  Auto mode (`.\scripts\publish-map.ps1` with no `-OutputDir`) scans `output\` for finished
+  `YYYYMMDD-HHMMSS_L<n>` pyramids (`manifest.json` + `.dzi` + `viewer.json`), compares against
+  `maps/index.json` on `gh-pages`, publishes all newer levels in one orphan commit, and supports
+  `-Push` to run `git push -f origin gh-pages`.
