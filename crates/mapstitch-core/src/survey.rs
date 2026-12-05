@@ -105,35 +105,85 @@ impl SurveyPassOptions {
 /// Owner rule (D22): the picture also counts as unchanged when at least
 /// [`EDGE_SAME_PIXEL_FRACTION`] of the pixels kept their grey level (within
 /// [`EDGE_SAME_PIXEL_TOLERANCE`]), so a walking unit or a banner does not hide the edge.
+/// On sparse L2 grass (`>90%` uniform ground with scattered icons/lines, possibly plus a static
+/// screen banner), panning changes the positions of those non-banner textured blocks: require
+/// that fewer than 25% of textured `16x16` blocks disagreed when `>= 4` textured blocks exist.
 pub(crate) fn picture_unchanged(a: &Frame, b: &Frame) -> Result<bool> {
-    if frame_difference(a, b)? <= DEFAULT_EDGE_UNCHANGED_THRESHOLD {
+    let mean_diff = frame_difference(a, b)?;
+    if mean_diff <= 0.15 {
         return Ok(true);
     }
     let size = a.size();
     let grey = |p: &[u8]| (p[0] as i32 + 2 * p[1] as i32 + p[2] as i32) / 4;
     let (mut same, mut total) = (0u64, 0u64);
     for y in (0..size.height).step_by(2) {
-        let (ra, rb) = (
-            a.row(y)
-                .ok_or_else(|| Error::Invalid("row out of range".into()))?,
-            b.row(y)
-                .ok_or_else(|| Error::Invalid("row out of range".into()))?,
-        );
+        let ra = a
+            .row(y)
+            .ok_or_else(|| Error::Invalid("row out of range".into()))?;
+        let rb = b
+            .row(y)
+            .ok_or_else(|| Error::Invalid("row out of range".into()))?;
         for x in (0..size.width as usize).step_by(2) {
             let i = x * Frame::BYTES_PER_PIXEL;
-            if (grey(&ra[i..i + 3]) - grey(&rb[i..i + 3])).abs() <= EDGE_SAME_PIXEL_TOLERANCE {
+            let ga = grey(&ra[i..i + 3]);
+            let gb = grey(&rb[i..i + 3]);
+            if (ga - gb).abs() <= EDGE_SAME_PIXEL_TOLERANCE {
                 same += 1;
             }
             total += 1;
         }
     }
-    Ok(total > 0 && same as f64 >= total as f64 * EDGE_SAME_PIXEL_FRACTION)
+    if total == 0 || (same as f64) < total as f64 * EDGE_SAME_PIXEL_FRACTION {
+        return Ok(false);
+    }
+
+    // Check 16x16 blocks so sparse moved map icons cannot masquerade as unchanged terrain.
+    let blk = 16usize;
+    let bw = size.width as usize / blk;
+    let bh = size.height as usize / blk;
+    let (mut textured, mut changed_textured) = (0usize, 0usize);
+    for by in 0..bh {
+        for bx in 0..bw {
+            let (mut min_a, mut max_a) = (255i32, 0i32);
+            let (mut min_b, mut max_b) = (255i32, 0i32);
+            let mut diff_sum = 0i32;
+            let mut cnt = 0i32;
+            for dy in (0..blk).step_by(2) {
+                let ra = a.row((by * blk + dy) as u32).expect("y < h");
+                let rb = b.row((by * blk + dy) as u32).expect("y < h");
+                for dx in (0..blk).step_by(2) {
+                    let i = (bx * blk + dx) * Frame::BYTES_PER_PIXEL;
+                    let ga = grey(&ra[i..i + 3]);
+                    let gb = grey(&rb[i..i + 3]);
+                    min_a = min_a.min(ga);
+                    max_a = max_a.max(ga);
+                    min_b = min_b.min(gb);
+                    max_b = max_b.max(gb);
+                    diff_sum += (ga - gb).abs();
+                    cnt += 1;
+                }
+            }
+            let span_a = max_a - min_a;
+            let span_b = max_b - min_b;
+            if span_a >= EDGE_BLOCK_CONTRAST_SPAN || span_b >= EDGE_BLOCK_CONTRAST_SPAN {
+                textured += 1;
+                if diff_sum > cnt * EDGE_BLOCK_CHANGE_MEAN {
+                    changed_textured += 1;
+                }
+            }
+        }
+    }
+    Ok(textured < 4 || changed_textured * 4 <= textured)
 }
 
 /// Share of pixels that must keep their grey level for "the picture did not change" (owner: 90 %).
 const EDGE_SAME_PIXEL_FRACTION: f64 = 0.90;
 /// Grey-level difference still counted as "the same pixel" (capture noise, light flicker).
-const EDGE_SAME_PIXEL_TOLERANCE: i32 = 12;
+const EDGE_SAME_PIXEL_TOLERANCE: i32 = 6;
+/// Min-to-max grey span inside a 16x16 block for it to hold an icon/road/border/overlay.
+const EDGE_BLOCK_CONTRAST_SPAN: i32 = 24;
+/// Mean per-pixel grey difference above which a textured 16x16 block counts as moved.
+const EDGE_BLOCK_CHANGE_MEAN: i32 = 8;
 
 /// Rectifies `frame` with the pass perspective, or returns it unchanged.
 fn track_frame(opts: &SurveyPassOptions, frame: &Frame) -> Result<Frame> {
