@@ -6,12 +6,13 @@ use std::sync::{Arc, Mutex};
 
 use mapstitch_core::{
     AppConfig, Calibration, CoreEvent, DEFAULT_SURVEY_OVERLAP, Error, EventSink, Frame,
-    FrameSource, GridEstimate, MAX_LIVE_PREVIEW_WIDTH, RecordOptions, Rect, RunOptions,
-    SavedPerspective, Size, StillOptions, StitchSummary, Stitcher, SurveyAxis, SurveyInvalidReason,
-    SurveyPassOptions, SurveyRecord, SurveyStopReason, TileStore, WindowInfo, ZoomLevel,
+    FrameSource, GridEstimate, Link, MAX_LIVE_PREVIEW_WIDTH, Manifest, RUN_STROKE_FRACTION,
+    RecordOptions, Rect, RunOptions, RunResult, RunState, SavedPerspective, Size, StillOptions,
+    StitchSummary, Stitcher, SurveyAxis, SurveyInvalidReason, SurveyPassOptions, SurveyRecord,
+    SurveyStopReason, TileStore, WindowInfo, ZoomLevel, continue_capture as core_continue_capture,
     decode_bmp, encode_bmp, encode_preview, encode_preview_max_width, estimate_grid,
-    fit_perspective_from_frames, record_frames, run_capture, run_survey_pass,
-    validate_survey_for_window, wait_for_still,
+    fit_perspective_from_frames, rebuild_run_state_from_manifest, record_frames, run_capture,
+    run_survey_pass, validate_survey_for_window, verify_resume_view, wait_for_still,
 };
 use mapstitch_win::{
     CaptureManifest, DiskTileStore, SafetyStopReason, SystemClock, ViewerConfig, ViewerLayer,
@@ -856,6 +857,268 @@ pub fn stop_survey(state: State<'_, SurveyState>) -> CmdResult<()> {
     Ok(())
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumableRunInfo {
+    capture_id: String,
+    level: ZoomLevel,
+    keyframes: u32,
+    rows: u32,
+    current_row: u32,
+    next_col: u32,
+    forward: bool,
+    reason: SurveyStopReason,
+    stop_detail: Option<String>,
+    rebuilt_from_manifest: bool,
+}
+
+/// Forwards run events to the UI while enriching `RunFinished` with the safety monitor's
+/// diagnostic detail (e.g., cursor expected/actual coordinates on false-move investigation).
+struct RunEventSink {
+    app: AppHandle,
+    safety: Arc<WinSafetyMonitor>,
+}
+
+impl EventSink for RunEventSink {
+    fn emit(&self, mut event: CoreEvent) {
+        if let CoreEvent::RunFinished {
+            reason,
+            ref mut detail,
+            complete,
+            rows,
+            keyframes,
+        } = event
+        {
+            if detail.is_none() {
+                *detail = self.safety.last_stop_detail();
+            }
+            eprintln!(
+                "[run] finished reason={reason:?} complete={complete} rows={rows} keyframes={keyframes} detail={}",
+                detail.as_deref().unwrap_or("-")
+            );
+        }
+        TauriEventSink(self.app.clone()).emit(event);
+    }
+}
+
+fn is_capture_folder_for_level(name: &str, level: ZoomLevel) -> bool {
+    let suffix = format!("_{}", level_tag(level));
+    name.ends_with(&suffix) && name.len() > suffix.len() && name.as_bytes()[0].is_ascii_digit()
+}
+
+fn manifest_looks_partial(manifest: &Manifest) -> bool {
+    let Some(max_row) = manifest.tiles.iter().map(|t| t.id.row).max() else {
+        return false;
+    };
+    if max_row == 0 {
+        return false;
+    }
+    let last_count = manifest
+        .tiles
+        .iter()
+        .filter(|t| t.id.row == max_row)
+        .count();
+    let prev_count = manifest
+        .tiles
+        .iter()
+        .filter(|t| t.id.row == max_row - 1)
+        .count();
+    prev_count >= 2 && last_count < prev_count
+}
+
+fn find_calibration_for_resume(
+    config: &AppConfig,
+    window_title: &str,
+    level: ZoomLevel,
+    client_size: Size,
+) -> Option<Calibration> {
+    if let Some(cal) = config.calibration_for_test_frame(window_title, level, client_size) {
+        return Some(cal);
+    }
+    config
+        .calibrations
+        .iter()
+        .rfind(|entry| entry.calibration.level == level && entry.calibration.fits(client_size))
+        .map(|entry| entry.calibration)
+}
+
+fn latest_capture_for_level(
+    output_dir: &std::path::Path,
+    level: ZoomLevel,
+) -> Option<(String, std::path::PathBuf)> {
+    let entries = std::fs::read_dir(output_dir).ok()?;
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_dir() {
+                return None;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !is_capture_folder_for_level(&name, level) || !path.join("manifest.json").is_file() {
+                return None;
+            }
+            Some((name, path))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+}
+
+fn load_manifest_doc(capture_dir: &std::path::Path) -> mapstitch_core::Result<CaptureManifest> {
+    let raw = std::fs::read_to_string(capture_dir.join("manifest.json"))
+        .map_err(|e| Error::Port(format!("read manifest.json failed: {e}")))?;
+    decode_manifest_json(&raw)
+}
+
+fn load_resumable_state(
+    capture_dir: &std::path::Path,
+    config: &AppConfig,
+    window_title: &str,
+    client_size: Size,
+    level: ZoomLevel,
+) -> mapstitch_core::Result<Option<(CaptureManifest, RunState, bool)>> {
+    let doc = load_manifest_doc(capture_dir)?;
+    if doc.manifest.tiles.is_empty() || doc.manifest.level != level {
+        return Ok(None);
+    }
+    let state_path = capture_dir.join("run-state.json");
+    if state_path.is_file() {
+        let raw = std::fs::read_to_string(&state_path)
+            .map_err(|e| Error::Port(format!("read run-state.json failed: {e}")))?;
+        let state: RunState = serde_json::from_str(&raw)
+            .map_err(|e| Error::Invalid(format!("parse run-state.json failed: {e}")))?;
+        if state.complete || state.level != level {
+            return Ok(None);
+        }
+        return Ok(Some((doc, state, false)));
+    }
+    if !manifest_looks_partial(&doc.manifest) {
+        return Ok(None);
+    }
+    let Some(cal) = find_calibration_for_resume(config, window_title, level, client_size) else {
+        return Ok(None);
+    };
+    let perspective = config
+        .find_perspective(level, Some(client_size))
+        .filter(|p| p.crop_size == cal.crop.size)
+        .map(|p| p.perspective);
+    let state = rebuild_run_state_from_manifest(
+        &doc.manifest,
+        &doc.links,
+        cal.crop,
+        perspective,
+        RUN_STROKE_FRACTION,
+    )?;
+    Ok(Some((doc, state, true)))
+}
+
+struct RunCheckpointWriter {
+    capture_dir: std::path::PathBuf,
+    store: DiskTileStore,
+    backup_manifest_first: bool,
+    manifest_date: String,
+    safety: Arc<WinSafetyMonitor>,
+}
+
+impl RunCheckpointWriter {
+    fn write(
+        &mut self,
+        manifest: &Manifest,
+        links: &[Link],
+        state: &RunState,
+    ) -> mapstitch_core::Result<()> {
+        if self.backup_manifest_first {
+            let backup = self.capture_dir.join("manifest.before-continue.json");
+            let manifest_path = self.capture_dir.join("manifest.json");
+            if !backup.exists() && manifest_path.is_file() {
+                std::fs::copy(&manifest_path, &backup)
+                    .map_err(|e| Error::Port(format!("backup manifest.json failed: {e}")))?;
+            }
+        }
+        let doc = CaptureManifest {
+            date: Some(self.manifest_date.clone()),
+            manifest: manifest.clone(),
+            links: links.to_vec(),
+        };
+        self.store
+            .write_file("manifest.json", encode_manifest_json(&doc).as_bytes())?;
+        let mut state_doc = state.clone();
+        if state_doc.stop_detail.is_none() {
+            state_doc.stop_detail = self.safety.last_stop_detail();
+        }
+        let state_json = serde_json::to_string_pretty(&state_doc)
+            .map_err(|e| Error::Port(format!("serialize run-state.json failed: {e}")))?;
+        self.store
+            .write_file("run-state.json", state_json.as_bytes())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_capture_and_stitch(
+    app: &AppHandle,
+    config: &mut AppConfig,
+    level: ZoomLevel,
+    client_size: Size,
+    crop_size: Size,
+    date: &str,
+    capture_id: &str,
+    capture_dir: std::path::PathBuf,
+    sink: &RunEventSink,
+    res: mapstitch_core::Result<RunResult>,
+) {
+    match res {
+        Ok(run) => {
+            if run.perspective_fitted
+                && let Some(p) = run.perspective
+            {
+                let saved = SavedPerspective {
+                    level,
+                    client_size,
+                    crop_size,
+                    perspective: p,
+                    measured_at: date.to_string(),
+                    recording_folder: format!("run {capture_id}"),
+                    rms_after_px: 0.0,
+                    max_after_px: 0.0,
+                };
+                if config.upsert_perspective(saved).is_ok()
+                    && let Err(e) = save_app_config(app, config)
+                {
+                    eprintln!("failed to save fitted perspective: {e}");
+                }
+            }
+            if run.keyframes > 0 {
+                let event = match stitch_folder(capture_dir, capture_id, sink) {
+                    Ok(summary) => CoreEvent::MapReady {
+                        capture_id: capture_id.to_string(),
+                        width: summary.width,
+                        height: summary.height,
+                        keyframes: run.keyframes,
+                        error: None,
+                    },
+                    Err(e) => CoreEvent::MapReady {
+                        capture_id: capture_id.to_string(),
+                        width: 0,
+                        height: 0,
+                        keyframes: run.keyframes,
+                        error: Some(e.to_string()),
+                    },
+                };
+                sink.emit(event);
+            }
+        }
+        Err(e) => {
+            eprintln!("capture run failed: {e}");
+            sink.emit(CoreEvent::RunFinished {
+                reason: SurveyStopReason::Error,
+                detail: Some(e.to_string()),
+                complete: false,
+                rows: 0,
+                keyframes: 0,
+            });
+        }
+    }
+}
+
 #[tauri::command]
 pub fn start_capture(
     app: AppHandle,
@@ -929,25 +1192,24 @@ pub fn start_capture(
             let safety_hook: Arc<dyn mapstitch_win::DragSafetyHook> = safety.clone();
             let mut pointer = WinPointer::with_crop(window_id, cal.crop).with_safety(safety_hook);
             let clock = SystemClock::new();
-            let sink = TauriEventSink(app.clone());
+            let sink = RunEventSink {
+                app: app.clone(),
+                safety: safety.clone(),
+            };
             let mut store = DiskTileStore::new(capture_dir.clone());
             let mut opts = RunOptions::new(cal.crop, level);
             opts.perspective = perspective;
             opts.estimate_keyframes = estimate;
             let stop_check = || safety.check_reason().map(map_safety_reason);
 
-            let mut manifest_store = DiskTileStore::new(capture_dir.clone());
-            let manifest_date = date.clone();
-            let mut checkpoint = |m: &mapstitch_core::Manifest,
-                                  l: &[mapstitch_core::Link]|
-             -> mapstitch_core::Result<()> {
-                let doc = CaptureManifest {
-                    date: Some(manifest_date.clone()),
-                    manifest: m.clone(),
-                    links: l.to_vec(),
-                };
-                manifest_store.write_file("manifest.json", encode_manifest_json(&doc).as_bytes())
+            let mut cp = RunCheckpointWriter {
+                capture_dir: capture_dir.clone(),
+                store: DiskTileStore::new(capture_dir.clone()),
+                backup_manifest_first: false,
+                manifest_date: date.clone(),
+                safety: safety.clone(),
             };
+            let mut checkpoint = |m: &Manifest, l: &[Link], st: &RunState| cp.write(m, l, st);
 
             let res = run_capture(
                 &mut frames,
@@ -959,65 +1221,220 @@ pub fn start_capture(
                 &mut checkpoint,
                 &opts,
             );
+            finish_capture_and_stitch(
+                &app,
+                &mut config,
+                level,
+                client_size,
+                cal.crop.size,
+                &date,
+                &capture_id,
+                capture_dir,
+                &sink,
+                res,
+            );
             drop(safety);
-
-            match res {
-                Ok(run) => {
-                    if run.perspective_fitted
-                        && let Some(p) = run.perspective
-                    {
-                        let saved = SavedPerspective {
-                            level,
-                            client_size,
-                            crop_size: cal.crop.size,
-                            perspective: p,
-                            measured_at: date.clone(),
-                            recording_folder: format!("run {capture_id}"),
-                            rms_after_px: 0.0,
-                            max_after_px: 0.0,
-                        };
-                        if config.upsert_perspective(saved).is_ok()
-                            && let Err(e) = save_app_config(&app, &config)
-                        {
-                            eprintln!("failed to save fitted perspective: {e}");
-                        }
-                    }
-                    if run.keyframes > 0 {
-                        let event = match stitch_folder(capture_dir, &capture_id, &sink) {
-                            Ok(summary) => CoreEvent::MapReady {
-                                capture_id: capture_id.clone(),
-                                width: summary.width,
-                                height: summary.height,
-                                keyframes: run.keyframes,
-                                error: None,
-                            },
-                            Err(e) => CoreEvent::MapReady {
-                                capture_id: capture_id.clone(),
-                                width: 0,
-                                height: 0,
-                                keyframes: run.keyframes,
-                                error: Some(e.to_string()),
-                            },
-                        };
-                        sink.emit(event);
-                    }
-                }
-                Err(e) => {
-                    eprintln!("capture run failed: {e}");
-                    sink.emit(CoreEvent::RunFinished {
-                        reason: SurveyStopReason::Error,
-                        complete: false,
-                        rows: 0,
-                        keyframes: 0,
-                    });
-                }
-            }
 
             if let Ok(mut mgr) = state_arc.lock() {
                 mgr.survey_stop = None;
             }
         })
         .map_err(|e| Error::Port(format!("spawn capture thread failed: {e}")))?;
+
+    let mut mgr = state
+        .0
+        .lock()
+        .map_err(|_| Error::Port("survey state lock poisoned".into()))?;
+    mgr.survey_stop = Some(thread_stop);
+    mgr.survey_join = Some(handle);
+    Ok(capture_id)
+}
+
+#[tauri::command]
+pub async fn get_resumable_run(
+    app: AppHandle,
+    window_id: String,
+    level: ZoomLevel,
+) -> CmdResult<Option<ResumableRunInfo>> {
+    tauri::async_runtime::spawn_blocking(move || get_resumable_run_sync(app, window_id, level))
+        .await
+        .map_err(|e| CommandError {
+            code: "port",
+            message: format!("get_resumable_run task failed: {e}"),
+        })?
+}
+
+fn get_resumable_run_sync(
+    app: AppHandle,
+    window_id: String,
+    level: ZoomLevel,
+) -> CmdResult<Option<ResumableRunInfo>> {
+    let Some((capture_id, capture_dir)) = latest_capture_for_level(&paths::output_dir(), level)
+    else {
+        return Ok(None);
+    };
+    let source = WinFrameSource::new(window_id.clone());
+    let client_size = source.client_size()?;
+    let window_title = mapstitch_win::window_title(&window_id)?;
+    let config = load_app_config(&app)?;
+    let Some((doc, run_state, rebuilt)) =
+        load_resumable_state(&capture_dir, &config, &window_title, client_size, level)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(ResumableRunInfo {
+        capture_id,
+        level: run_state.level,
+        keyframes: doc.manifest.tiles.len() as u32,
+        rows: run_state.current_row + 1,
+        current_row: run_state.current_row,
+        next_col: run_state.next_col,
+        forward: run_state.forward,
+        reason: run_state.reason,
+        stop_detail: run_state.stop_detail,
+        rebuilt_from_manifest: rebuilt,
+    }))
+}
+
+#[tauri::command]
+pub async fn continue_capture(
+    app: AppHandle,
+    state: State<'_, SurveyState>,
+    window_id: String,
+    level: ZoomLevel,
+    capture_id: String,
+) -> CmdResult<String> {
+    validate_capture_id(&capture_id)?;
+    let capture_dir = paths::output_dir().join(&capture_id);
+    if !capture_dir.is_dir() {
+        return Err(Error::Invalid(format!(
+            "capture folder not found: {}",
+            capture_dir.display()
+        ))
+        .into());
+    }
+
+    stop_preview_and_wait(&state.0)?;
+    {
+        let mut mgr = state
+            .0
+            .lock()
+            .map_err(|_| Error::Port("survey state lock poisoned".into()))?;
+        reap_finished_survey(&mut mgr);
+        if mgr.survey_stop.is_some() {
+            return Err(Error::Invalid("a survey or run is already running".into()).into());
+        }
+    }
+
+    let app_probe = app.clone();
+    let wid_probe = window_id.clone();
+    let dir_probe = capture_dir.clone();
+    let (client_size, window_title, mut config, doc, run_state) =
+        tauri::async_runtime::spawn_blocking(move || -> CmdResult<_> {
+            let mut source = WinFrameSource::new(wid_probe.clone());
+            let client_size = source.client_size()?;
+            let window_title = mapstitch_win::window_title(&wid_probe)?;
+            let config = load_app_config(&app_probe)?;
+            let (doc, run_state, _) =
+                load_resumable_state(&dir_probe, &config, &window_title, client_size, level)?
+                    .ok_or_else(|| Error::Invalid("no incomplete run found to continue".into()))?;
+
+            // Grab & verify live game view matches `last_keyframe` BEFORE writing or moving anything.
+            let tile_store = DiskTileStore::new(dir_probe);
+            let last_saved = tile_store.read_tile(run_state.last_keyframe)?;
+            let current_raw = source.grab(run_state.crop)?;
+            verify_resume_view(&last_saved, &current_raw, run_state.perspective.as_ref())?;
+            Ok((client_size, window_title, config, doc, run_state))
+        })
+        .await
+        .map_err(|e| CommandError {
+            code: "port",
+            message: format!("continue preflight failed: {e}"),
+        })??;
+
+    let estimate = load_survey_record(&app, level)?
+        .filter(|s| s.window_title == window_title && s.client_size == client_size)
+        .and_then(|s| {
+            estimate_grid(
+                s.width_px?,
+                s.height_px?,
+                run_state.crop,
+                DEFAULT_SURVEY_OVERLAP,
+                s.avg_stroke_ms(),
+            )
+            .ok()
+        })
+        .map(|g| g.keyframes);
+
+    focus_window_once(&window_id)?;
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let safety = WinSafetyMonitor::start(&window_id, Arc::clone(&stop_flag))?;
+
+    let thread_stop = Arc::clone(&stop_flag);
+    let state_arc = Arc::clone(&state.0);
+    let id_for_thread = capture_id.clone();
+    let manifest_date = doc.date.clone().unwrap_or_else(|| capture_id.clone());
+    let handle = std::thread::Builder::new()
+        .name("capture-runner".into())
+        .spawn(move || {
+            let capture_id = id_for_thread;
+            let mut frames = WinFrameSource::new(window_id.clone());
+            let safety_hook: Arc<dyn mapstitch_win::DragSafetyHook> = safety.clone();
+            let mut pointer =
+                WinPointer::with_crop(window_id, run_state.crop).with_safety(safety_hook);
+            let clock = SystemClock::new();
+            let sink = RunEventSink {
+                app: app.clone(),
+                safety: safety.clone(),
+            };
+            let mut store = DiskTileStore::new(capture_dir.clone());
+            let mut opts = RunOptions::new(run_state.crop, level);
+            opts.perspective = run_state.perspective;
+            opts.stroke_fraction = run_state.stroke_fraction;
+            opts.estimate_keyframes = estimate;
+            let stop_check = || safety.check_reason().map(map_safety_reason);
+
+            let mut cp = RunCheckpointWriter {
+                capture_dir: capture_dir.clone(),
+                store: DiskTileStore::new(capture_dir.clone()),
+                backup_manifest_first: true,
+                manifest_date: manifest_date.clone(),
+                safety: safety.clone(),
+            };
+            let mut checkpoint = |m: &Manifest, l: &[Link], st: &RunState| cp.write(m, l, st);
+
+            let res = core_continue_capture(
+                &mut frames,
+                &mut pointer,
+                &mut store,
+                &clock,
+                &sink,
+                &stop_check,
+                &mut checkpoint,
+                &doc.manifest,
+                &doc.links,
+                &run_state,
+                &opts,
+            );
+            finish_capture_and_stitch(
+                &app,
+                &mut config,
+                level,
+                client_size,
+                run_state.crop.size,
+                &manifest_date,
+                &capture_id,
+                capture_dir,
+                &sink,
+                res,
+            );
+            drop(safety);
+
+            if let Ok(mut mgr) = state_arc.lock() {
+                mgr.survey_stop = None;
+            }
+        })
+        .map_err(|e| Error::Port(format!("spawn continue capture thread failed: {e}")))?;
 
     let mut mgr = state
         .0
@@ -1108,4 +1525,58 @@ fn open_output_sync(capture_id: String) -> CmdResult<()> {
     let index_path = paths::output_dir().join(&capture_id).join("index.html");
     open_in_browser(&index_path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mapstitch_core::{TileEntry, TileId};
+
+    fn make_grid(rows: &[(u32, u32)]) -> Manifest {
+        let mut tiles = Vec::new();
+        for &(row, cols) in rows {
+            for col in 0..cols {
+                tiles.push(TileEntry {
+                    id: TileId { row, col },
+                    file: format!("tiles/r{row:03}_c{col:03}.bmp"),
+                });
+            }
+        }
+        Manifest {
+            level: ZoomLevel::L2,
+            crop_size: Size::new(664, 868),
+            tiles,
+        }
+    }
+
+    #[test]
+    fn manifest_looks_partial_detects_short_last_row_like_789_tile_l2_run() {
+        let mut counts = vec![(0, 53); 14];
+        for (i, pair) in counts.iter_mut().enumerate() {
+            pair.0 = i as u32;
+        }
+        counts.push((14, 47));
+        let partial = make_grid(&counts);
+        assert!(manifest_looks_partial(&partial));
+
+        let complete = make_grid(&[(0, 7), (1, 7), (2, 7)]);
+        assert!(!manifest_looks_partial(&complete));
+    }
+
+    #[test]
+    fn capture_folder_filter_matches_timestamped_level_folders_only() {
+        assert!(is_capture_folder_for_level(
+            "20261205-131100_L2",
+            ZoomLevel::L2
+        ));
+        assert!(!is_capture_folder_for_level(
+            "20261205-131100_L2",
+            ZoomLevel::L1
+        ));
+        assert!(!is_capture_folder_for_level("debug", ZoomLevel::L2));
+        assert!(!is_capture_folder_for_level(
+            "synthetic-l2-test_L2",
+            ZoomLevel::L2
+        ));
+    }
 }

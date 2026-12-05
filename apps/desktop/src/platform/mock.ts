@@ -238,21 +238,55 @@ export function setMockWindows(windows: typeof MOCK_WINDOWS) {
 
 let mockRun: {
   captureId: string;
+  level: string;
   keyframes: number;
   timer: ReturnType<typeof setInterval>;
+} | null = null;
+
+let mockStoppedRun: {
+  captureId: string;
+  level: string;
+  keyframes: number;
+  rows: number;
+  currentRow: number;
+  nextCol: number;
+  forward: boolean;
+  reason: string;
+  stopDetail: string | null;
+  rebuiltFromManifest: boolean;
 } | null = null;
 
 /** Ends the mock Run like the shell does: run-finished, then map-ready when pictures exist. */
 function finishMockRun(reason: string, complete: boolean) {
   if (!mockRun) return;
   clearInterval(mockRun.timer);
-  const { captureId, keyframes } = mockRun;
+  const { captureId, level, keyframes } = mockRun;
+  const rows = Math.max(1, Math.ceil(keyframes / 6));
   mockRun = null;
+  if (complete || keyframes === 0) {
+    if (mockStoppedRun?.captureId === captureId) {
+      mockStoppedRun = null;
+    }
+  } else {
+    mockStoppedRun = {
+      captureId,
+      level,
+      keyframes,
+      rows,
+      currentRow: rows - 1,
+      nextCol: keyframes % 6 || 6,
+      forward: (rows - 1) % 2 === 0,
+      reason,
+      stopDetail: null,
+      rebuiltFromManifest: false,
+    };
+  }
   emitMockEvent("run-finished", {
     kind: "run-finished",
     reason,
+    detail: null,
     complete,
-    rows: Math.ceil(keyframes / 6),
+    rows,
     keyframes,
   });
   if (keyframes > 0) {
@@ -272,6 +306,7 @@ export function resetMockState() {
     clearInterval(mockRun.timer);
     mockRun = null;
   }
+  mockStoppedRun = null;
   if (mockRecording) {
     clearInterval(mockRecording.timer);
     mockRecording = null;
@@ -725,6 +760,7 @@ const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
     let tick = 0;
     mockRun = {
       captureId,
+      level,
       keyframes: 0,
       timer: setInterval(() => {
         if (!mockRun) return;
@@ -739,6 +775,49 @@ const handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {
           });
           return;
         }
+        mockRun.keyframes += 1;
+        emitMockEvent("run-progress", {
+          kind: "run-progress",
+          phase: "capturing",
+          row: Math.floor((mockRun.keyframes - 1) / 6),
+          keyframes: mockRun.keyframes,
+          estimate: 12,
+        });
+        if (mockRun.keyframes >= 12) {
+          finishMockRun("edgeReached", true);
+        }
+      }, 250),
+    };
+    return captureId;
+  },
+  get_resumable_run: (args) => {
+    const level = args?.level === "L1" ? "L1" : "L2";
+    if (!mockStoppedRun || mockStoppedRun.level !== level) return null;
+    return mockStoppedRun;
+  },
+  continue_capture: (args) => {
+    if (mockRun || mockSurveyRun) {
+      throw { code: "invalid", message: "a survey or run is already running" };
+    }
+    const level: "L1" | "L2" = args?.level === "L1" ? "L1" : "L2";
+    const captureId =
+      typeof args?.captureId === "string"
+        ? args.captureId
+        : (mockStoppedRun?.captureId ?? "");
+    if (!mockStoppedRun || mockStoppedRun.captureId !== captureId) {
+      throw {
+        code: "invalid",
+        message: "the game view moved; start a new Run",
+      };
+    }
+    stopMockSurveyPreview();
+    const initial = mockStoppedRun.keyframes;
+    mockRun = {
+      captureId,
+      level,
+      keyframes: initial,
+      timer: setInterval(() => {
+        if (!mockRun) return;
         mockRun.keyframes += 1;
         emitMockEvent("run-progress", {
           kind: "run-progress",

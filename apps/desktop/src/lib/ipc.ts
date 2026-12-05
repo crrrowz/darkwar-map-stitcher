@@ -195,6 +195,17 @@ export const ipc = {
   /** Starts a full Run (D22); resolves with the output folder id (`output/<id>`). */
   startCapture: (windowId: string, level: ZoomLevel) =>
     platform.invoke<string>("start_capture", { windowId, level }),
+  getResumableRun: (windowId: string, level: ZoomLevel) =>
+    platform.invoke<ResumableRunInfo | null>("get_resumable_run", {
+      windowId,
+      level,
+    }),
+  continueCapture: (windowId: string, level: ZoomLevel, captureId: string) =>
+    platform.invoke<string>("continue_capture", {
+      windowId,
+      level,
+      captureId,
+    }),
   stopCapture: () => platform.invoke<void>("stop_capture"),
   startRecording: (windowId: string, level: ZoomLevel) =>
     platform.invoke<StartRecordingResult>("start_recording", {
@@ -295,9 +306,23 @@ export interface RunProgress {
   estimate: number | null;
 }
 
+export interface ResumableRunInfo {
+  captureId: string;
+  level: ZoomLevel;
+  keyframes: number;
+  rows: number;
+  currentRow: number;
+  nextCol: number;
+  forward: boolean;
+  reason: SurveyStopReason;
+  stopDetail: string | null;
+  rebuiltFromManifest: boolean;
+}
+
 export interface RunFinished {
   kind: "run-finished";
   reason: SurveyStopReason;
+  detail?: string | null;
   complete: boolean;
   rows: number;
   keyframes: number;

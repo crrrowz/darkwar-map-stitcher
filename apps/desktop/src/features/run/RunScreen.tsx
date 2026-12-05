@@ -7,6 +7,7 @@ import {
   onRunFinished,
   onRunProgress,
   onSurveyPreview,
+  type ResumableRunInfo,
   type SurveyPreview,
   type WindowInfo,
   type ZoomLevel,
@@ -25,19 +26,39 @@ export function RunScreen({ windowInfo, level, onBack }: RunScreenProps) {
   const [ui, setUi] = useState<RunUi>({ state: "idle" });
   const [preview, setPreview] = useState<SurveyPreview | null>(null);
   const [captureId, setCaptureId] = useState<string | null>(null);
+  const [resumable, setResumable] = useState<ResumableRunInfo | null>(null);
   const [openError, setOpenError] = useState<unknown>(null);
 
   useEffect(() => {
+    let active = true;
+    const refreshResumable = () => {
+      ipc
+        .getResumableRun(windowInfo.id, level)
+        .then((info) => {
+          if (active) setResumable(info);
+        })
+        .catch(() => {
+          if (active) setResumable(null);
+        });
+    };
+    refreshResumable();
     const offs = [
       onSurveyPreview(setPreview),
       onRunProgress((e) => setUi((u) => reduceRun(u, e))),
-      onRunFinished((e) => setUi((u) => reduceRun(u, e))),
-      onMapReady((e) => setUi((u) => reduceRun(u, e))),
+      onRunFinished((e) => {
+        setUi((u) => reduceRun(u, e));
+        refreshResumable();
+      }),
+      onMapReady((e) => {
+        setUi((u) => reduceRun(u, e));
+        refreshResumable();
+      }),
     ];
     ipc.startSurveyPreview(windowInfo.id, level).catch(() => {
       // The live picture is a nice-to-have; Run still works without it.
     });
     return () => {
+      active = false;
       for (const off of offs) {
         off();
       }
@@ -52,6 +73,19 @@ export function RunScreen({ windowInfo, level, onBack }: RunScreenProps) {
     setOpenError(null);
     try {
       setCaptureId(await ipc.startCapture(windowInfo.id, level));
+    } catch (error) {
+      setUi({ state: "error", error });
+    }
+  }
+
+  async function handleContinue() {
+    if (!resumable) return;
+    setUi({ state: "starting" });
+    setOpenError(null);
+    try {
+      setCaptureId(
+        await ipc.continueCapture(windowInfo.id, level, resumable.captureId),
+      );
     } catch (error) {
       setUi({ state: "error", error });
     }
@@ -138,6 +172,29 @@ export function RunScreen({ windowInfo, level, onBack }: RunScreenProps) {
           <span className={failed ? "error-note" : "muted"} role="status">
             {statusLine()}
           </span>
+          {((ui.state === "done" && !ui.complete && ui.detail) ||
+            (ui.state === "nothing" && ui.detail)) && (
+            <span className="muted path-note">
+              <bdi>{ui.detail}</bdi>
+            </span>
+          )}
+          {!busy && resumable && (
+            <span className="muted path-note">
+              <bdi>
+                {resumable.rebuiltFromManifest
+                  ? t("runContinueRebuilt", {
+                      id: resumable.captureId,
+                      keyframes: resumable.keyframes,
+                    })
+                  : t("runContinueInfo", {
+                      id: resumable.captureId,
+                      keyframes: resumable.keyframes,
+                      row: resumable.currentRow + 1,
+                      col: resumable.nextCol,
+                    })}
+              </bdi>
+            </span>
+          )}
           {ui.state === "done" && doneId && (
             <span className="muted path-note">
               <bdi>{t("runFolder", { id: doneId })}</bdi>
@@ -168,13 +225,26 @@ export function RunScreen({ windowInfo, level, onBack }: RunScreenProps) {
               {t("runStop")}
             </button>
           ) : (
-            <button
-              type="button"
-              className={ui.state === "done" ? undefined : "primary"}
-              onClick={() => void handleRun()}
-            >
-              {t("runStart")}
-            </button>
+            <>
+              {resumable && (
+                <button
+                  type="button"
+                  className={ui.state === "done" ? undefined : "primary"}
+                  onClick={() => void handleContinue()}
+                >
+                  {t("runContinue")}
+                </button>
+              )}
+              <button
+                type="button"
+                className={
+                  ui.state === "done" || resumable ? undefined : "primary"
+                }
+                onClick={() => void handleRun()}
+              >
+                {t("runStart")}
+              </button>
+            </>
           )}
         </div>
       </footer>

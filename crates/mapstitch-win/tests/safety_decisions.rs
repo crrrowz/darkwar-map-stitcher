@@ -62,8 +62,10 @@ fn foreground_and_safety_decision_priority() {
 
 #[test]
 fn cursor_move_requires_two_reads_100ms_apart_and_resets_on_return() {
-    assert!(MAX_CURSOR_DEVIATION_PX >= 8);
-    assert!(CURSOR_PERSIST_MS >= 100);
+    const {
+        assert!(MAX_CURSOR_DEVIATION_PX >= 8);
+        assert!(CURSOR_PERSIST_MS >= 100);
+    }
     let mut guard = CursorMoveGuard::default();
     let expected = Some(Point::new(500, 400));
 

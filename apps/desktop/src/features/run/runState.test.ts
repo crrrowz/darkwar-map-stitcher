@@ -50,15 +50,17 @@ describe("run screen state", () => {
         keyframes: 0,
       },
     );
-    expect(ui).toEqual({ state: "nothing", reason: "hotkey" });
+    expect(ui).toEqual({ state: "nothing", reason: "hotkey", detail: null });
   });
 
-  it("a stopped run still ends with a map and keeps the reason", () => {
+  it("a stopped run still ends with a map and keeps the reason and stop detail", () => {
     let ui: RunUi = reduceRun(
       { state: "starting" },
       {
         kind: "run-finished",
         reason: "cursorMoved",
+        detail:
+          "cursor moved: expected (500, 400), actual (542, 410), dist 43 px",
         complete: false,
         rows: 2,
         keyframes: 9,
@@ -76,6 +78,8 @@ describe("run screen state", () => {
       state: "done",
       complete: false,
       reason: "cursorMoved",
+      detail:
+        "cursor moved: expected (500, 400), actual (542, 410), dist 43 px",
     });
   });
 
