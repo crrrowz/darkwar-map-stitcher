@@ -27,8 +27,8 @@ pub use input::DragSafetyHook;
 pub use manifest_json::{CaptureManifest, decode_manifest_json, encode_manifest_json};
 pub use recording::{load_recording_frames, resolve_recording_folder};
 pub use safety::{
-    HotkeyListener, MAX_CURSOR_DEVIATION_PX, SafetyStopReason, WinSafetyMonitor, cursor_deviated,
-    evaluate_safety, focus_window_once, is_foreground_valid,
+    CURSOR_PERSIST_MS, CursorMoveGuard, HotkeyListener, MAX_CURSOR_DEVIATION_PX, SafetyStopReason,
+    WinSafetyMonitor, cursor_deviated, evaluate_safety, focus_window_once, is_foreground_valid,
 };
 pub use shell::{open_in_browser, validate_capture_id};
 pub use viewer::{ViewerConfig, ViewerLayer, install_viewer};

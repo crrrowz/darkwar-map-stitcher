@@ -15,10 +15,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    GetCursorPos, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN,
 };
 
 use crate::capture::{hwnd_client_size, validate_capture_region, validated_live_hwnd};
+use crate::safety::{MAX_CURSOR_DEVIATION_PX, cursor_deviated};
 
 /// Optional safety hook called before/during/after drag steps and updated with cursor targets.
 pub trait DragSafetyHook: Send + Sync {
@@ -159,7 +161,8 @@ pub(crate) fn perform_drag(
     let from_screen = client_to_screen_point(hwnd, clamped.from)?;
     let from_abs = screen_to_virtual_absolute(from_screen, vscreen);
 
-    // Clear expected cursor before jumping to `from`, then update right after moving.
+    // Clear expected cursor before repositioning to `from` and throughout our own drag steps
+    // so asynchronous SendInput delivery or game cursor warping never false-triggers CursorMoved.
     if let Some(s) = safety {
         s.set_expected_cursor(None);
     }
@@ -167,14 +170,12 @@ pub(crate) fn perform_drag(
         MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
         from_abs,
     )?;
-    if let Some(s) = safety {
-        s.set_expected_cursor(Some(from_screen));
-        s.check_stop()?;
-    }
+    wait_for_cursor_arrival(from_screen, 50, safety)?;
 
     let mut guard = MouseReleaseGuard::new(from_abs);
     guard.press()?;
 
+    let mut final_screen = from_screen;
     for step in steps {
         if step.wait_ms > 0 {
             sleep_checking_stop(step.wait_ms, safety)?;
@@ -185,9 +186,7 @@ pub(crate) fn perform_drag(
         let step_screen = client_to_screen_point(hwnd, step.point)?;
         let step_abs = screen_to_virtual_absolute(step_screen, vscreen);
         guard.last_abs = step_abs;
-        if let Some(s) = safety {
-            s.set_expected_cursor(Some(step_screen));
-        }
+        final_screen = step_screen;
         send_mouse_input(
             MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
             step_abs,
@@ -199,7 +198,41 @@ pub(crate) fn perform_drag(
     }
 
     guard.release()?;
+    // Wait briefly for OS queue delivery of the final SendInput step before arming cursor check
+    // against where our drag actually left the cursor.
+    let settled_end = wait_for_cursor_arrival(final_screen, 60, safety)?;
+    if let Some(s) = safety {
+        s.set_expected_cursor(Some(settled_end));
+    }
     Ok(())
+}
+
+/// Polls briefly until `GetCursorPos` reaches within tolerance of `target`, checking non-cursor
+/// stop signals (`expected_cursor` stays `None`). Returns the actual cursor pos if arrived, else `target`.
+fn wait_for_cursor_arrival(
+    target: Point,
+    max_wait_ms: u32,
+    safety: Option<&Arc<dyn DragSafetyHook>>,
+) -> Result<Point> {
+    let mut waited = 0u32;
+    loop {
+        if let Some(s) = safety {
+            s.check_stop()?;
+        }
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+            let actual = Point::new(pt.x, pt.y);
+            if !cursor_deviated(Some(target), actual, MAX_CURSOR_DEVIATION_PX) {
+                return Ok(actual);
+            }
+        }
+        if waited >= max_wait_ms {
+            return Ok(target);
+        }
+        let slice = (max_wait_ms - waited).min(5);
+        std::thread::sleep(Duration::from_millis(slice as u64));
+        waited += slice;
+    }
 }
 
 fn sleep_checking_stop(total_ms: u32, safety: Option<&Arc<dyn DragSafetyHook>>) -> Result<()> {
