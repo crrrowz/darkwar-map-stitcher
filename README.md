@@ -75,6 +75,8 @@ pnpm tauri build
 
 ## How to Capture a Map
 
+Owner checklist (capture + publish, step by step): [docs/OWNER-STEPS.md](docs/OWNER-STEPS.md).
+
 1. Open *Dark War Survival* (`DarkWar.exe`) on Windows and open the world map.
 2. Set the game zoom to **L1** (fully zoomed out) or **L2** (farthest step showing loot/resources, [D20](docs/planning/decisions.md)), and collapse any optional side panels.
 3. Launch **Map Stitcher**, confirm the game window is detected as online, and select **L1** or **L2**.
